@@ -10,7 +10,7 @@
 <body>
   <header>
     <h1>Track Lineup Optimizer</h1>
-    <div class="version">Build 2026.09.13-v31</div>
+    <div class="version">Build 2026.12.29-v32</div>
   </header>
   <main>
     <aside>
@@ -27,16 +27,30 @@
             <option value="60">60m and 60m Hurdles</option>
           </select>
         </div>
-        <label for="school-url">School Athletic.net event records URL</label>
+        <label for="school-url">School Athletic.net event records</label>
         <input id="school-url" name="schoolUrl" placeholder="Paste Athletic.net event records URL">
+        <div id="school-file-list" class="records-file-list" aria-live="polite"></div>
+        <button id="school-file-button" class="secondary upload-button" type="button">Or upload PDF</button>
+        <input class="file-input-hidden" id="school-file" type="file" accept="application/pdf,.pdf">
+        <details class="upload-help">
+          <summary>How to save the PDF</summary>
+          <ol>
+            <li>Sign in to Athletic.net in Chrome or Edge and open the team's Event Records page.</li>
+            <li>Press Ctrl+P (Cmd+P on a Mac).</li>
+            <li>Choose Save as PDF, save it, then upload the file here.</li>
+          </ol>
+        </details>
         <label for="gender">Division</label>
         <select id="gender" name="gender">
           <option value="mens" selected>Mens</option>
           <option value="womens">Womens</option>
           <option value="both">Both</option>
         </select>
-        <label for="opponents">Opponent event records URLs</label>
+        <label for="opponents">Opponent event records</label>
         <textarea id="opponents" name="opponents" placeholder="One URL per line"></textarea>
+        <div id="opponent-file-list" class="records-file-list" aria-live="polite"></div>
+        <button id="opponent-file-button" class="secondary upload-button" type="button">Or upload PDFs</button>
+        <input class="file-input-hidden" id="opponent-files" type="file" accept="application/pdf,.pdf" multiple>
         <label for="injured-athletes">Injured / unavailable athletes</label>
         <textarea id="injured-athletes" name="injuredAthletes" placeholder="One unavailable athlete per line, including opponents"></textarea>
         <label for="team-event-limit">Limit every school athlete to</label>

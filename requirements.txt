@@ -1,1 +1,2 @@
-# The beta app currently uses only Python's standard library.
+# The server uses only the standard library; pypdf reads uploaded event-records PDFs.
+pypdf==7.4.2

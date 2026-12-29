@@ -37,5 +37,13 @@ if (Test-Path -LiteralPath $bundledPython) {
 }
 
 Set-Location -LiteralPath $appDirectory
+& $python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('pypdf') is None)"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Installing the package that reads uploaded PDFs..."
+    & $python -m pip install --quiet -r requirements.txt
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "The install failed. Links still work, but PDF uploads will not."
+    }
+}
 Write-Host "Starting the current Track Lineup Optimizer at http://127.0.0.1:$Port"
 & $python app.py $Port

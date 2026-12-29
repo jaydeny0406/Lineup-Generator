@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -32,6 +34,7 @@ from .optimizer import (
     scrape_result_source,
     top_opponent_individual_entries,
 )
+from .pdf_import import scrape_result_from_import
 from .records import (
     parse_mark,
     prepare_scrape_result_for_meet,
@@ -96,10 +99,7 @@ def apply_team_event_limit_to_school(
     effective_limits = dict(athlete_event_limits or {})
     if limit == MAX_EVENTS_PER_ATHLETE:
         return effective_limits
-    athlete_names = {perf.athlete for perf in data.performances}
-    athlete_names.update(split.athlete for split in data.relay_splits)
-    athlete_names.update(athlete for relay in data.relay_history for athlete in relay.athletes)
-    for athlete in athlete_names:
+    for athlete in scrape_result_athletes(data):
         key = normalize_athlete_name(athlete)
         if key:
             effective_limits[key] = min(limit, effective_limits.get(key, MAX_EVENTS_PER_ATHLETE))
@@ -122,15 +122,61 @@ def event_limit_violations(
     ]
 
 
+def scrape_result_athletes(data: ScrapeResult) -> set[str]:
+    """Collect every athlete named anywhere in a team's records."""
+    athletes = {perf.athlete for perf in [*data.performances, *data.relay_splits]}
+    athletes.update(athlete for relay in data.relay_history for athlete in relay.athletes)
+    return athletes
+
+
+def matching_athlete_keys(entered_key: str, athletes: Iterable[str]) -> set[str]:
+    """Find the recorded athletes that a coach-entered name refers to.
+
+    Uploaded PDFs can shorten a name ("Andrew Sampl…") or label two athletes who share
+    one ("Sam Lee (grade 11)"), so a full name must still reach those records.
+    """
+    keys = {normalize_athlete_name(athlete): athlete for athlete in athletes}
+    if entered_key in keys:
+        return {entered_key}
+    matches = set()
+    for key, athlete in keys.items():
+        name = re.sub(r" \(grade [^)]*\)$", "", athlete)
+        name_key = normalize_athlete_name(name)
+        if name.endswith("…"):
+            # A first name alone ("Christopher …") is not enough to identify someone.
+            is_match = " " in name_key and entered_key.startswith(name_key)
+        else:
+            is_match = entered_key == name_key
+        if is_match:
+            matches.add(key)
+    return matches
+
+
+def match_athlete_event_limits(
+    data: ScrapeResult, athlete_event_limits: dict[str, int]
+) -> dict[str, int]:
+    """Point coach-entered limits at the names used in the school's records."""
+    matched = dict(athlete_event_limits)
+    if not athlete_event_limits:
+        return matched
+    athletes = scrape_result_athletes(data)
+    for entered_key, limit in athlete_event_limits.items():
+        for key in matching_athlete_keys(entered_key, athletes):
+            matched[key] = min(limit, matched.get(key, MAX_EVENTS_PER_ATHLETE))
+    return matched
+
+
 def filter_injured_athletes(data: ScrapeResult, injured_athletes: list[str]) -> ScrapeResult:
     """Remove injured athletes from individual marks, relay splits, and historic relays."""
-    injured = {
+    entered = {
         normalize_athlete_name(name)
         for name in injured_athletes
         if normalize_athlete_name(name)
     }
-    if not injured:
+    if not entered:
         return data
+    athletes = scrape_result_athletes(data)
+    injured = {key for name in entered for key in matching_athlete_keys(name, athletes)}
     performances = [
         perf for perf in data.performances if normalize_athlete_name(perf.athlete) not in injured
     ]
@@ -145,9 +191,18 @@ def filter_injured_athletes(data: ScrapeResult, injured_athletes: list[str]) -> 
     return ScrapeResult(performances, relay_history, relay_splits)
 
 
+def load_team_records(
+    source: str | dict[str, Any], team_role: str, label: str, gender: str, scrape: Any
+) -> ScrapeResult:
+    """Read one team from its Athletic.net link or its uploaded PDF."""
+    if isinstance(source, dict):
+        return scrape_result_from_import(source, team_role, label, gender)
+    return scrape(source, team_role, label, gender)
+
+
 def run_optimizer(
-    school_url: str,
-    opponent_urls: list[str],
+    school_url: str | dict[str, Any],
+    opponent_urls: list[str | dict[str, Any]],
     gender: str = "mens",
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
@@ -156,13 +211,16 @@ def run_optimizer(
     team_event_limit: Any = MAX_EVENTS_PER_ATHLETE,
     *, scrape_team_data_fn=None,
 ) -> LineupResult:
-    """Activate a meet profile, validate its links, and run the optimizer."""
+    """Activate a meet profile, validate its links, and run the optimizer.
+
+    Each team is an Athletic.net link or the payload of an uploaded event-records PDF.
+    """
     meet_config = meet_config_for(season_type, indoor_sprint_distance)
     normalized_team_event_limit = normalize_team_event_limit(team_event_limit)
     token = ACTIVE_MEET_CONFIG.set(meet_config)
     try:
         entered_urls = [school_url, *opponent_urls]
-        if any("athletic.net" in url.lower() for url in entered_urls):
+        if any(isinstance(url, dict) or "athletic.net" in url.lower() for url in entered_urls):
             url_errors = validate_meet_urls(school_url, opponent_urls, meet_config.season_type)
             if url_errors:
                 return LineupResult(
@@ -192,8 +250,8 @@ def run_optimizer(
 
 
 def _run_optimizer_active(
-    school_url: str,
-    opponent_urls: list[str],
+    school_url: str | dict[str, Any],
+    opponent_urls: list[str | dict[str, Any]],
     gender: str = "mens",
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
@@ -214,7 +272,7 @@ def _run_optimizer_active(
     normalized_team_event_limit = normalize_team_event_limit(team_event_limit)
     effective_event_limits = dict(normalized_event_limits)
     try:
-        school_result = scrape(school_url, "school", "Your Team", gender)
+        school_result = load_team_records(school_url, "school", "Your Team", gender, scrape)
         school_result = filter_injured_athletes(school_result, injured_athletes or [])
         school_result = prepare_scrape_result_for_meet(school_result, current_meet_config())
         school = school_result.performances
@@ -222,16 +280,18 @@ def _run_optimizer_active(
         school_relay_splits = school_result.relay_splits
         effective_event_limits = apply_team_event_limit_to_school(
             school_result,
-            normalized_event_limits,
+            match_athlete_event_limits(school_result, normalized_event_limits),
             normalized_team_event_limit,
         )
     except Exception as exc:
         errors.append(str(exc))
     for index, url in enumerate(opponent_urls, start=1):
-        if not url.strip():
+        if isinstance(url, str) and not url.strip():
             continue
         try:
-            opponent_result = scrape(url, "opponent", f"Opponent {index}", gender)
+            opponent_result = load_team_records(
+                url, "opponent", f"Opponent {index}", gender, scrape
+            )
             opponent_result = filter_injured_athletes(opponent_result, injured_athletes or [])
             opponent_result = prepare_scrape_result_for_meet(
                 opponent_result, current_meet_config()
@@ -340,8 +400,8 @@ def _run_optimizer_active(
 
 
 def run_optimizer_both(
-    school_url: str,
-    opponent_urls: list[str],
+    school_url: str | dict[str, Any],
+    opponent_urls: list[str | dict[str, Any]],
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
     season_type: str = "outdoor",
@@ -634,6 +694,7 @@ __all__ = [
     "demo_result",
     "event_limit_violations",
     "filter_injured_athletes",
+    "matching_athlete_keys",
     "normalize_athlete_event_limits",
     "normalize_team_event_limit",
     "run_optimizer",

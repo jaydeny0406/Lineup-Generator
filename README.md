@@ -2,6 +2,8 @@
 
 A local Python web app that scrapes Athletic.net event-record pages, estimates scoring against optional opponent teams, and builds a high school track and field lineup.
 
+Each team can be entered as an Athletic.net link or as an uploaded PDF of its Event Records page, and the two can be mixed in one lineup. To make the PDF, sign in to Athletic.net in Chrome or Edge, open the team's Event Records page, press Ctrl+P, and choose Save as PDF. One PDF holds both divisions. Uploads are kept in saved lineup projects, not on the server.
+
 The Division selector supports `Mens`, `Womens`, and `Both`. Both mode generates two independent lineups and displays them in separate Mens and Womens result tabs.
 
 The Season selector supports outdoor and indoor lineups. Indoor mode lets the coach choose a 55m/55m hurdles or 60m/60m hurdles meet program; when an athlete only has a mark at the other distance, the optimizer applies the configured conversion factor as a fallback and labels it `Predicted` instead of `Historical`. Indoor lineups omit discus, and school and opponent Athletic.net links must match the selected season.
@@ -38,13 +40,14 @@ Check the running build at `http://127.0.0.1:8000/api/health`.
 - `app.py`: HTTP routes, server startup, and compatibility exports for existing imports.
 - `lineup/domain.py`: event definitions, meet profiles, data models, and shared rules.
 - `lineup/records.py`: Athletic.net fetching and record parsing.
+- `lineup/pdf_import.py`: uploaded event-records PDF parsing.
 - `lineup/optimizer.py`: individual/relay selection and lineup improvements.
 - `lineup/scoring.py`: fatigue, projected places, and team scoring.
 - `lineup/edits.py`: manual-edit context and rescoring.
 - `lineup/service.py`: request validation and division-level orchestration.
 - `ui/index.html`, `ui/styles.css`, `ui/app.js`: page structure, styles, and interactions. The server assembles these into the existing page response.
 
-Place new code in the module that owns its behavior; `app.py` should remain a small entry point. Run `python -m unittest` after changes.
+Place new code in the module that owns its behavior; `app.py` should remain a small entry point. Run `python -m unittest` after changes. `test_data/sample_event_records.pdf` is a made-up team for testing; do not commit real team PDFs.
 
 ## Test
 
@@ -71,7 +74,9 @@ The generated Render URL can stay unadvertised and shared only with beta testers
 
 ## Notes
 
-- The app uses only Python's standard library for the server.
+- The app uses only Python's standard library for the server. `pypdf` (in `requirements.txt`) reads uploaded PDFs; `restart.ps1` installs it when it is missing.
+- PDF results are matched to athletes by the athlete ID in each name's link, because Athletic.net shortens long names on the page. A shortened name is completed when Athletic.net shows it publicly; otherwise it appears as `Andrew Sampl…`. Injured-athlete and event-limit entries can use the full name either way.
+- Links are read as a signed-out visitor, whatever Athletic.net account the coach has.
 - The scraper normalizes standard and Reader-prefixed Athletic.net event-records URLs, then uses Athletic.net's first-party event-records JSON endpoint.
 - If the API is unavailable, the app can still fall back to HTML/text parsing and Reader URL variants.
 - If `beautifulsoup4` is installed, fallback HTML parsing uses it for cleaner table extraction. If not, it uses the standard library.

@@ -77,6 +77,42 @@
       padding: 8px 11px;
       font-size: .84rem;
     }
+    .upload-button {
+      margin-top: 8px;
+      padding: 8px 11px;
+      font-size: .84rem;
+    }
+    .records-file-list { display: grid; gap: 8px; }
+    .records-file-list:not(:empty) { margin-top: 8px; }
+    .records-file {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 2px 8px;
+      align-items: center;
+      padding: 9px 9px 9px 12px;
+      border: 1px solid var(--highlight-line);
+      border-radius: 6px;
+      background: #f3faff;
+      overflow-wrap: anywhere;
+    }
+    .records-file.pending { border-color: var(--line); background: var(--band); }
+    .records-file.failed { border-color: #f0b7ad; background: #fff3f0; }
+    .records-file .muted { display: block; font-size: .84rem; }
+    .records-file-message {
+      grid-column: 1 / -1;
+      color: #84291d;
+      font-size: .84rem;
+    }
+    .records-file-remove {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      background: #e8edf2;
+      color: var(--ink);
+    }
+    .upload-help { margin-top: 8px; color: var(--muted); font-size: .84rem; }
+    .upload-help summary { cursor: pointer; }
+    .upload-help ol { margin: 6px 0 0; padding-left: 20px; }
     .season-specific[hidden] { display: none; }
     .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
     button {

@@ -1,5 +1,7 @@
+import json
 import unittest
 from collections import defaultdict
+from pathlib import Path
 from unittest.mock import patch
 
 import app
@@ -1945,6 +1947,157 @@ class OptimizerTests(unittest.TestCase):
             len([event for event in app.EVENTS if result["lineup"].get(event) or event in result["relays"]]),
             18,
         )
+
+
+
+SAMPLE_PDF = Path(__file__).resolve().parent / "test_data" / "sample_event_records.pdf"
+
+
+class PdfImportTests(unittest.TestCase):
+    """Uses a made-up team whose page copies the layout of a saved Athletic.net page."""
+
+    @staticmethod
+    def offline(_url):
+        raise RuntimeError("offline")
+
+    def sample(self, fetch_text=None):
+        return app.import_event_records_pdf(
+            SAMPLE_PDF.read_bytes(), fetch_text=fetch_text or self.offline
+        )
+
+    def test_reads_team_season_and_both_divisions(self):
+        payload = self.sample()
+
+        self.assertEqual(payload["teamName"], "Sample Valley (East)")
+        self.assertEqual(payload["teamId"], "900001")
+        self.assertEqual((payload["seasonType"], payload["year"]), ("outdoor", 2026))
+        self.assertEqual(payload["counts"], {"mens": 41, "womens": 4})
+        womens = payload["divisions"]["womens"]["performances"]
+        self.assertIn(["Hope Lane", "high jump", "5' 1.75\""], womens)
+
+    def test_converts_marks_like_a_link_does(self):
+        result = app.scrape_result_from_import(self.sample(), "school", "Your Team", "mens")
+        marks = {(perf.athlete, perf.event): perf for perf in result.performances}
+
+        self.assertAlmostEqual(marks["Evan Hill", "1600m"].value, 260.15)
+        self.assertAlmostEqual(marks["Carl Woods", "100m"].value, 11.5)
+        self.assertAlmostEqual(marks["Carl Woods", "shot put"].value, 442.25)
+        self.assertFalse(marks["Carl Woods", "shot put"].is_time)
+        self.assertEqual({perf.source for perf in result.performances}, {"Sample Valley (East)"})
+        self.assertEqual(
+            [(split.athlete, split.event, split.value) for split in result.relay_splits],
+            [("Andrew Samplin…", "400m", 49.4)],
+        )
+
+    def test_unused_event_is_not_credited_to_the_event_above_it(self):
+        mens = self.sample()["divisions"]["mens"]["performances"]
+
+        self.assertEqual(
+            [mark for athlete, event, mark in mens if (athlete, event) == ("Evan Hill", "1600m")],
+            ["4:20.15"],
+        )
+
+    def test_relay_that_crosses_a_page_keeps_its_team(self):
+        relays = self.sample()["divisions"]["mens"]["relays"]
+
+        self.assertEqual(
+            relays[0],
+            ["4x100 relay", "42.63", ["Ben Stone", "Carl Woods", "Dan Reed", "Andrew Samplin…"]],
+        )
+        self.assertEqual(len(relays), 2)
+
+    def test_hidden_and_incomplete_results_are_left_out_with_a_warning(self):
+        payload = self.sample()
+
+        self.assertNotIn("22.22", json.dumps(payload["divisions"]))
+        self.assertEqual(len(payload["warnings"]), 2)
+        self.assertIn("hid 3 results", payload["warnings"][0])
+        self.assertIn("1 result that", payload["warnings"][1])
+
+    def test_athletes_with_the_same_shortened_name_stay_separate(self):
+        mens = self.sample()["divisions"]["mens"]["performances"]
+
+        self.assertEqual(
+            {athlete: mark for athlete, _event, mark in mens if athlete.startswith("Samuel")},
+            {"Samuel Longfell… (grade 11)": "12.10", "Samuel Longfell… (grade 10)": "12.20"},
+        )
+
+    def test_public_results_complete_shortened_names(self):
+        response = {
+            "eventRecords": [
+                {"IDAthlete": 101, "FirstName": "Andrew", "LastName": "Samplingtonworth",
+                 "PersonalEvent": True, "IDResult": 1},
+                {"IDAthlete": 203, "FirstName": "Isabella", "LastName": "Montgomeryshire",
+                 "PersonalEvent": True, "IDResult": 2, "blurred": True},
+            ],
+            "relayMembers": [],
+        }
+        payload = self.sample(fetch_text=lambda _url: json.dumps(response))
+        mens = payload["divisions"]["mens"]
+
+        self.assertIn(["Andrew Samplingtonworth", "100m", "10.86"], mens["performances"])
+        self.assertIn("Andrew Samplingtonworth", mens["relays"][0][2])
+        self.assertIn("Isabella Montgo…", json.dumps(payload["divisions"]["womens"], ensure_ascii=False))
+
+    def test_full_names_reach_shortened_athletes(self):
+        injured = app.run_optimizer(
+            self.sample(), [], "mens", ["andrew samplingtonworth"]
+        )
+        limited = app.run_optimizer(
+            self.sample(), [], "mens",
+            athlete_event_limits=[{"athlete": "Andrew Samplingtonworth", "maxEvents": 1}],
+        )
+
+        self.assertNotIn("Andrew", json.dumps([injured.lineup, injured.relays]))
+        events = [
+            event
+            for event, entries in limited.lineup.items()
+            if any(entry["athlete"].startswith("Andrew") for entry in entries)
+        ] + [
+            event
+            for event, relay in limited.relays.items()
+            if any(name.startswith("Andrew") for name in relay["athletes"])
+        ]
+        self.assertEqual(len(events), 1)
+
+    def test_entered_name_prefers_an_exact_athlete(self):
+        athletes = ["Andrew Samplin…", "Andrew Samplings", "Christopher …"]
+
+        self.assertEqual(
+            app.matching_athlete_keys("andrew samplings", athletes), {"andrew samplings"}
+        )
+        self.assertEqual(app.matching_athlete_keys("christopher adams", athletes), set())
+
+    def test_uploaded_school_can_face_a_linked_opponent(self):
+        rival = app.ScrapeResult(
+            [app.Performance("Fast Rival", "100m", "10.50", 10.5, True, "Rival", "opponent")], []
+        )
+
+        url = "https://www.athletic.net/team/99/track-and-field-outdoor/2026/event-records"
+
+        with patch("app.scrape_team_data", return_value=rival) as scrape:
+            result = app.run_optimizer(self.sample(), [url], "mens")
+
+        scrape.assert_called_once()
+        self.assertEqual(result.scraped["school_name"], "Sample Valley (East)")
+        self.assertEqual(result.scraped["opponent_teams"], ["Rival"])
+        self.assertGreater(result.total_points, 0)
+
+    def test_file_must_match_the_selected_season(self):
+        result = app.run_optimizer(self.sample(), [], season_type="indoor")
+
+        self.assertEqual(result.total_points, 0)
+        self.assertIn("is for the outdoor season, but Indoor is selected", result.errors[0])
+
+    def test_unusable_files_explain_what_to_do(self):
+        for data in (b"", b"not a pdf", b"%PDF-1.4 broken"):
+            with self.assertRaises(app.PdfImportError) as raised:
+                app.import_event_records_pdf(data, fetch_text=self.offline)
+            self.assertIn("Save as PDF", str(raised.exception))
+
+    def test_page_offers_link_or_upload_for_both_sides(self):
+        for element in ("school-url", "school-file", "opponents", "opponent-files"):
+            self.assertIn(f'id="{element}"', app.HTML_PAGE)
 
 
 if __name__ == "__main__":

@@ -125,16 +125,26 @@ def athletic_url_season_type(url: str) -> str:
 
 
 def validate_meet_urls(
-    school_url: str, opponent_urls: list[str], expected_season: str
+    school_url: str | dict[str, Any],
+    opponent_urls: list[str | dict[str, Any]],
+    expected_season: str,
 ) -> list[str]:
-    """Require every entered Athletic.net link to match the selected season type."""
+    """Require every Athletic.net link or uploaded file to match the selected season type."""
     errors: list[str] = []
     labeled_urls = [("School", school_url)] + [
         (f"Opponent {index}", url)
         for index, url in enumerate(opponent_urls, start=1)
-        if url.strip()
+        if isinstance(url, dict) or url.strip()
     ]
     for label, url in labeled_urls:
+        if isinstance(url, dict):
+            actual_season = str(url.get("seasonType") or "")
+            if actual_season != expected_season:
+                errors.append(
+                    f"{label} PDF ({url.get('teamName') or 'unknown team'}) is for the "
+                    f"{actual_season} season, but {expected_season.title()} is selected."
+                )
+            continue
         try:
             actual_season = athletic_url_season_type(url)
         except Exception as exc:
@@ -155,7 +165,7 @@ def athletic_api_url(team_id: str, season_id: int) -> str:
     )
 
 
-def fetch_text_url(url: str) -> str:
+def fetch_text_url(url: str, timeout: float = 20) -> str:
     """Fetch a URL and return decoded text."""
     req = Request(
         url.strip(),
@@ -165,7 +175,7 @@ def fetch_text_url(url: str) -> str:
         },
     )
     try:
-        with urlopen(req, timeout=20) as response:
+        with urlopen(req, timeout=timeout) as response:
             charset = response.headers.get_content_charset() or "utf-8"
             return response.read().decode(charset, errors="replace")
     except HTTPError as exc:

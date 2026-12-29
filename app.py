@@ -16,6 +16,7 @@ from lineup.records import *
 from lineup.optimizer import *
 from lineup.scoring import *
 from lineup.edits import *
+from lineup.pdf_import import *
 from lineup.service import *
 from lineup import records as _records
 from lineup import service as _service
@@ -35,8 +36,8 @@ def scrape_team_data(
 
 
 def run_optimizer(
-    school_url: str,
-    opponent_urls: list[str],
+    school_url: str | dict[str, Any],
+    opponent_urls: list[str | dict[str, Any]],
     gender: str = "mens",
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
@@ -53,8 +54,8 @@ def run_optimizer(
 
 
 def run_optimizer_both(
-    school_url: str,
-    opponent_urls: list[str],
+    school_url: str | dict[str, Any],
+    opponent_urls: list[str | dict[str, Any]],
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
     season_type: str = "outdoor",
@@ -89,6 +90,9 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             length = int(self.headers.get("Content-Length", "0"))
+            if self.path == "/api/import-records":
+                self.import_records(length)
+                return
             payload = json.loads(self.rfile.read(length) or b"{}")
             if self.path == "/api/rescore":
                 self.send_json(asdict(rescore_edited_result(payload)))
@@ -116,16 +120,19 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
                 )
                 return
-            school_url = clean_text(payload.get("schoolUrl", ""))
+            school_url = payload.get("schoolFile") or clean_text(payload.get("schoolUrl", ""))
             opponent_urls = payload.get("opponentUrls", [])
             injured_athletes = payload.get("injuredAthletes", [])
             athlete_event_limits = payload.get("athleteEventLimits", [])
             team_event_limit = payload.get("teamEventLimit", MAX_EVENTS_PER_ATHLETE)
             gender = clean_text(payload.get("gender", "mens")).lower() or "mens"
             if not school_url:
-                self.send_json({"errors": ["Enter a school Athletic.net event records URL."], "total_points": 0}, status=400)
+                self.send_json({"errors": ["Enter your school's Athletic.net event records URL or upload its PDF."], "total_points": 0}, status=400)
                 return
-            cleaned_opponent_urls = [clean_text(url) for url in opponent_urls]
+            cleaned_opponent_urls = [
+                *(clean_text(url) for url in opponent_urls),
+                *payload.get("opponentFiles", []),
+            ]
             cleaned_injured_athletes = [clean_text(name) for name in injured_athletes]
             try:
                 cleaned_event_limits = normalize_athlete_event_limits(athlete_event_limits)
@@ -165,6 +172,19 @@ class AppHandler(BaseHTTPRequestHandler):
                 {"errors": [str(exc), traceback.format_exc(limit=1)], "total_points": 0, "lineup": {}, "relays": {}},
                 status=500,
             )
+
+    def import_records(self, length: int) -> None:
+        """Read an uploaded event-records PDF and return its results to the browser."""
+        if length > MAX_PDF_BYTES:
+            self.close_connection = True
+            self.send_json(
+                {"error": f"That PDF is larger than {MAX_PDF_BYTES // (1024 * 1024)} MB."}, status=413
+            )
+            return
+        try:
+            self.send_json(import_event_records_pdf(self.rfile.read(length)))
+        except PdfImportError as exc:
+            self.send_json({"error": str(exc)}, status=400)
 
     def log_message(self, format: str, *args: Any) -> None:
         return
