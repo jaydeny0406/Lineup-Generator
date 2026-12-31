@@ -28,9 +28,6 @@ from .optimizer import (
     build_independent_team_projection,
     build_lineup,
     collect_athlete_events,
-    fastest_historic_relay_entries,
-    scrape_result_source,
-    top_opponent_individual_entries,
 )
 from .records import (
     parse_mark,
@@ -142,7 +139,7 @@ def filter_injured_athletes(data: ScrapeResult, injured_athletes: list[str]) -> 
         for relay in data.relay_history
         if all(normalize_athlete_name(athlete) not in injured for athlete in relay.athletes)
     ]
-    return ScrapeResult(performances, relay_history, relay_splits)
+    return ScrapeResult(performances, relay_history, relay_splits, is_preview=data.is_preview)
 
 
 def run_optimizer(
@@ -210,6 +207,7 @@ def _run_optimizer_active(
     school_relay_history: list[RelayPerformance] = []
     school_relay_splits: list[Performance] = []
     opponent_results: list[tuple[int, ScrapeResult]] = []
+    preview_teams: list[str] = []
     normalized_event_limits = normalize_athlete_event_limits(athlete_event_limits)
     normalized_team_event_limit = normalize_team_event_limit(team_event_limit)
     effective_event_limits = dict(normalized_event_limits)
@@ -218,6 +216,8 @@ def _run_optimizer_active(
         school_result = filter_injured_athletes(school_result, injured_athletes or [])
         school_result = prepare_scrape_result_for_meet(school_result, current_meet_config())
         school = school_result.performances
+        if school_result.is_preview and school:
+            preview_teams.append(school[0].source or "Your Team")
         school_relay_history = school_result.relay_history
         school_relay_splits = school_result.relay_splits
         effective_event_limits = apply_team_event_limit_to_school(
@@ -258,17 +258,15 @@ def _run_optimizer_active(
 
     opponent_teams: list[str] = []
     for index, opponent_result in opponent_results:
-        source = scrape_result_source(opponent_result, f"Opponent {index}")
-        opponent_teams.append(source)
-        individual_entries = top_opponent_individual_entries(opponent_result, source)
-        relay_entries = fastest_historic_relay_entries(
-            opponent_result.relay_history,
-            source,
-            PROJECTED_OPPONENT_ROLE,
+        projection = build_independent_team_projection(
+            opponent_result, f"Opponent {index}", PROJECTED_OPPONENT_ROLE
         )
-        competition_opponents.extend(individual_entries)
-        competition_opponents.extend(relay_entries)
-        opponent_relay_entries.extend(relay_entries)
+        opponent_teams.append(projection.source)
+        if opponent_result.is_preview:
+            preview_teams.append(projection.source)
+        competition_opponents.extend(projection.entries)
+        competition_opponents.extend(projection.relay_entries)
+        opponent_relay_entries.extend(projection.relay_entries)
 
     raw_lineup = build_lineup(
         school,
@@ -336,6 +334,7 @@ def _run_optimizer_active(
         [],
         effective_event_limits,
         normalized_team_event_limit,
+        preview_teams=preview_teams,
     )
 
 

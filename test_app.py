@@ -272,6 +272,37 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(result.relay_splits[0].event, "800m")
         self.assertEqual(result.relay_splits[0].value, 134.5)
 
+    def test_preview_filters_hidden_results_before_parsing_marks(self):
+        record = {
+            "Gender": "M", "PersonalEvent": True, "FirstName": "Visible", "LastName": "Runner",
+            "Event": "200 Meters", "Result": "22.22a", "IDResult": 42,
+        }
+        payload = {
+            "signedOutPreview": True,
+            "eventRecords": [
+                record,
+                dict(record, FirstName="Hidden", Result="22.22x", IDResult=0),
+                dict(record, Event="800 Meters", Result="2:22.22x", IDResult=0),
+                dict(record, Event="Long Jump", Result="2' 2", IDResult="0"),
+                dict(record, Event="400 Meters - Relay Split", Result="22.22x", IDResult=0),
+                dict(record, Event="4x100 Relay", PersonalEvent=False, IDResult=0,
+                     FirstName="One<BR>Two<BR>Three<BR>Four"),
+            ],
+        }
+        data = app.parse_athletic_api_data(payload, "North", "school")
+        self.assertTrue(data.is_preview)
+        self.assertEqual([(p.athlete, p.value) for p in data.performances], [("Visible Runner", 22.22)])
+        self.assertEqual(data.relay_history, [])
+        self.assertEqual(data.relay_splits, [])
+
+    def test_preview_with_no_visible_marks_does_not_retry_hidden_rows_as_html(self):
+        page = "<title>Central - High School Track and Field Outdoor 2026</title>"
+        payload = {"signedOutPreview": True, "eventRecords": [{"Gender": "M", "IDResult": 0}]}
+        with patch("app.fetch_text_url", side_effect=[page, app.json.dumps(payload)]) as fetch:
+            with self.assertRaisesRegex(RuntimeError, "Central has no visible individual marks"):
+                app.scrape_team_data("https://www.athletic.net/team/16545/track-and-field-outdoor/2026")
+        self.assertEqual(fetch.call_count, 2)
+
     def test_scrape_team_data_uses_api_for_reader_prefixed_input(self):
         payload = {
             "eventRecords": [
@@ -925,10 +956,8 @@ class OptimizerTests(unittest.TestCase):
         self.assertIn('<option value="3">3 events</option>', app.HTML_PAGE)
         self.assertIn('<option value="2">2 events</option>', app.HTML_PAGE)
         self.assertIn("teamEventLimit: Number(teamEventLimitInput.value)", app.HTML_PAGE)
-        self.assertGreaterEqual(
-            app.HTML_PAGE.count("teamEventLimit: Number(teamEventLimitInput.value)"),
-            2,
-        )
+        self.assertIn("const payload = currentFormState()", app.HTML_PAGE)
+        self.assertIn("form: currentFormState()", app.HTML_PAGE)
         self.assertIn("state.teamEventLimit", app.HTML_PAGE)
 
     def test_ui_shows_persistent_score_delta_after_manual_edits(self):
@@ -1323,7 +1352,7 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual([entry.value for entry in selected_400], [47.94, 49.38, 50.31])
         self.assertTrue(all(entry.team_role == app.PROJECTED_OPPONENT_ROLE for entry in selected_400))
 
-    def test_run_optimizer_scores_against_opponent_raw_top_three(self):
+    def test_run_optimizer_scores_against_three_available_opponents(self):
         school_result = app.ScrapeResult(
             [
                 app.Performance("School One", "400m", "49.60", 49.60, True, "School", "school"),
@@ -1338,7 +1367,6 @@ class OptimizerTests(unittest.TestCase):
                 app.Performance("Fast Opp", "400m", "47.94", 47.94, True, "Opponent", "opponent"),
                 app.Performance("Second Opp", "400m", "49.38", 49.38, True, "Opponent", "opponent"),
                 app.Performance("Third Opp", "400m", "50.31", 50.31, True, "Opponent", "opponent"),
-                app.Performance("Fourth Opp", "400m", "52.13", 52.13, True, "Opponent", "opponent"),
             ],
             [],
             [],
@@ -1349,6 +1377,115 @@ class OptimizerTests(unittest.TestCase):
         standings = result.event_standings["400m"]
         self.assertEqual([row["athlete"] for row in standings[:4]], ["Fast Opp", "Second Opp", "School One", "Third Opp"])
         self.assertEqual(result.lineup["400m"][0]["projected_place_label"], "3rd")
+
+    def test_preview_warning_survives_injury_filter_save_and_rescore(self):
+        def scrape(team, role, source, gender):
+            return app.ScrapeResult([
+                app.Performance(f"{team} Runner", "100m", "11.00", 11.0, True, team, role)
+            ], [], is_preview=team != "Full")
+
+        with patch("app.scrape_team_data", side_effect=scrape):
+            result = app.run_optimizer("North", ["Central", "Full", "Valley"], injured_athletes=["Out"])
+        self.assertEqual(result.edit_context["preview_teams"], ["North", "Central", "Valley"])
+        saved = app.json.loads(app.json.dumps(app.asdict(result)))
+        rescored = app.rescore_edited_result(saved)
+        self.assertEqual(rescored.edit_context["preview_teams"], result.edit_context["preview_teams"])
+
+    def test_opponents_match_separate_standalone_runs_before_school_optimization(self):
+        marks = {
+            "North": [("Home Runner", "100m", 10.90), ("Home Sprinter", "200m", 22.05)],
+            "Central": [
+                ("Central Star", "110h", 14.0), ("Central Star", "100m", 10.50),
+                ("Second", "100m", 11.0), ("Third", "100m", 11.1), ("Fourth", "100m", 11.3),
+            ],
+            "Valley": [
+                ("Dual", "110h", 15.0), ("Hurdler", "110h", 14.1),
+                ("Dual", "100m", 10.85), ("Backup", "100m", 11.2),
+                ("Dual", "400m", 50.0), ("Dual", "200m", 22.0),
+            ],
+        }
+
+        def scrape(team, role, source, gender):
+            return app.ScrapeResult([
+                app.Performance(name, event, str(time), time, True, team, role)
+                for name, event, time in marks[team]
+            ], [])
+
+        teams = ["Central", "Valley"]
+        with patch("app.scrape_team_data", side_effect=scrape):
+            solo = {team: app.run_optimizer(team, []) for team in teams}
+            result = app.run_optimizer("North", teams, team_event_limit=2)
+
+        projected = result.edit_context["opponent_performances"]
+        for team in teams:
+            expected = {
+                (event, row["athlete"]): row["projected_mark"]
+                for event, rows in solo[team].event_standings.items()
+                if event not in app.RELAY_EVENTS
+                for row in rows
+            }
+            actual = {
+                (row["event"], row["athlete"]): app.format_time(row["value"])
+                for row in projected if row["source"] == team
+            }
+            self.assertEqual(actual, expected)
+        self.assertTrue(all(row["team_role"] == app.PROJECTED_OPPONENT_ROLE for row in projected))
+        # Central's fastest sprinter took hurdles. Valley's third race is fatigue-adjusted.
+        self.assertEqual(result.lineup["100m"][0]["projected_place"], 2)
+        self.assertEqual(result.lineup["200m"][0]["projected_place"], 1)
+        self.assertEqual(result.event_standings["200m"][1]["projected_mark"], "22.11")
+        self.assertEqual(result.total_points, 18)
+        rescored = app.rescore_edited_result(app.asdict(result))
+        self.assertEqual(rescored.team_points, result.team_points)
+        self.assertEqual(rescored.event_standings, result.event_standings)
+
+    def test_opponent_choice_changes_our_assignment_not_just_the_final_score(self):
+        school = app.ScrapeResult([
+            app.Performance("Dual", "110h", "14.90", 14.9, True, "North", "school"),
+            app.Performance("Dual", "100m", "10.90", 10.9, True, "North", "school"),
+            app.Performance("Dash", "100m", "11.50", 11.5, True, "North", "school"),
+            app.Performance("Hurdler", "110h", "15.20", 15.2, True, "North", "school"),
+        ], [])
+        opponent = app.ScrapeResult([
+            app.Performance("Star", "110h", "14.00", 14.0, True, "Central", "opponent"),
+            app.Performance("Star", "100m", "10.50", 10.5, True, "Central", "opponent"),
+            app.Performance("Backup", "100m", "11.00", 11.0, True, "Central", "opponent"),
+        ], [])
+        with patch("app.scrape_team_data", side_effect=[school, school, opponent]):
+            solo = app.run_optimizer("North", [])
+            meet = app.run_optimizer("North", ["Central"])
+
+        # Without competition, Dual takes hurdles on the schedule tie-break.
+        # Central enters Star there, leaving Dual a better chance in the dash.
+        self.assertEqual(solo.lineup["110h"][0]["athlete"], "Dual")
+        self.assertEqual(meet.lineup["100m"][0]["athlete"], "Dual")
+        self.assertEqual(meet.lineup["100m"][0]["projected_place"], 1)
+        self.assertEqual([row["athlete"] for row in meet.lineup["110h"]], ["Hurdler"])
+
+    def test_indoor_opponent_workload_includes_relay_but_scoring_uses_raw_history(self):
+        def scrape(team, role, source, gender):
+            names = tuple(f"{team} Runner {i}" for i in range(4))
+            perfs = [
+                app.Performance(name, "200m", str(22 + i), 22 + i, True, team, role)
+                for i, name in enumerate(names)
+            ]
+            perfs.append(app.Performance(names[0], "55m", "6.50", 6.5, True, team, role))
+            history = [
+                app.RelayPerformance("4x200 relay", names, "1:34.00", 94.0, team, role),
+                app.RelayPerformance("4x200 relay", names[::-1], "1:33.00", 93.0, team, role),
+            ]
+            return app.ScrapeResult(perfs, history)
+
+        with patch("app.scrape_team_data", side_effect=scrape):
+            result = app.run_optimizer(
+                "North", ["Central"], "womens", season_type="indoor", indoor_sprint_distance="60"
+            )
+        projected = result.edit_context["opponent_performances"]
+        times = {p["event"]: p["value"] for p in projected if p["athlete"] == "Central Runner 0"}
+        self.assertAlmostEqual(times["60m"], 6.5 * 1.071)
+        self.assertAlmostEqual(times["200m"], 22.0 * 1.005)
+        self.assertEqual([p["value"] for p in projected if p["event"] == "4x200 relay"], [93.0])
+        self.assertEqual(result.event_standings["4x200 relay"][1]["projected_mark"], "1:33.00")
 
     def test_display_mark_removes_athletic_net_suffix(self):
         self.assertEqual(app.format_display_mark("9:43.55a"), "9:43.55")

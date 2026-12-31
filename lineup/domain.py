@@ -231,6 +231,7 @@ class ScrapeResult:
     performances: list[Performance]
     relay_history: list[RelayPerformance]
     relay_splits: list[Performance] = field(default_factory=list)
+    is_preview: bool = False
 
 
 @dataclass

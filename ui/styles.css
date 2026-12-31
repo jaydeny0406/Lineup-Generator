@@ -92,6 +92,42 @@
     button.secondary { background: #e8edf2; color: var(--ink); }
     button:disabled { opacity: .65; cursor: wait; }
     .file-input-hidden { display: none; }
+    .source-heading, .file-heading, .name-review label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .source-heading { margin: 14px 0 7px; }
+    .source-heading label, .name-review label { margin: 0; }
+    .pdf-button {
+      background: #eaf4fc;
+      color: #155582;
+      font-size: .82rem;
+      padding: 7px 10px;
+      border: 1px solid #c3dcef;
+    }
+    .pdf-button:hover { background: var(--highlight); border-color: var(--highlight-line); }
+    .pdf-team {
+      background: var(--band);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-top: 7px;
+      overflow-wrap: anywhere;
+      font-size: .87rem;
+    }
+    .file-heading strong { flex: 1; }
+    .pdf-remove { background: transparent; color: var(--accent); font-size: 1.3rem; padding: 1px 6px; }
+    .pdf-remove:hover { background: #ffe3df; }
+    .pdf-team p { margin: 4px 0; color: #485869; }
+    .pdf-team summary { cursor: pointer; font-weight: 700; color: #155582; margin-top: 8px; }
+    .name-review { max-height: 238px; overflow-y: auto; padding: 4px 3px; }
+    .name-review label { margin: 6px 0; font-size: .8rem; }
+    .name-review input { flex: 1 1 135px; min-width: 0; padding: 6px; }
+    .file-status:not(:empty) { margin-top: 6px; color: #155582; font-size: .87rem; overflow-wrap: anywhere; }
+    .file-status.invalid:not(:empty) { color: #912c1c; font-weight: 650; }
     .athlete-chip {
       display: inline-flex;
       align-items: center;
@@ -561,7 +597,8 @@
       box-shadow: 0 0 0 3px rgba(122, 18, 8, .16);
       border-color: var(--accent);
     }
-    .edit-warning {
+    .preview-warning { margin-bottom: 14px; overflow-wrap: anywhere; }
+    .preview-warning, .edit-warning {
       border: 1px solid rgba(240, 172, 27, .75);
       border-radius: 6px;
       padding: 8px 10px;
@@ -699,4 +736,3 @@
         max-height: min(68vh, 520px);
       }
     }
-  

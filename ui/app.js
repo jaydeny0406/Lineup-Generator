@@ -16,6 +16,7 @@
     const addAthleteLimitButton = document.querySelector("#add-athlete-limit");
     const results = document.querySelector("#results");
     const errors = document.querySelector("#errors");
+    const previewWarning = document.querySelector("#preview-warning");
     const divisionTabs = document.querySelector("#division-tabs");
     const eventSortControls = document.querySelector("#event-sort");
     const athletePanel = document.querySelector("#athlete-panel");
@@ -73,21 +74,14 @@
     let editState = null;
     let manualScoreChanges = {};
 
+    const pdfInputs = setupPdfInputs();
     seasonTypeInput.addEventListener("change", updateSeasonControls);
     updateSeasonControls();
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      await optimize("/api/optimize", {
-        schoolUrl: schoolUrlInput.value.trim(),
-        opponentUrls: opponentsInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
-        injuredAthletes: injuredAthletesInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
-        athleteEventLimits: collectAthleteEventLimits(),
-        teamEventLimit: Number(teamEventLimitInput.value),
-        gender: genderInput.value,
-        seasonType: seasonTypeInput.value,
-        indoorSprintDistance: indoorSprintDistanceInput.value
-      });
+      const payload = currentFormState();
+      if (pdfInputs.validate(payload)) await optimize("/api/optimize", payload);
     });
 
     addAthleteLimitButton.addEventListener("click", () => addAthleteLimitRow());
@@ -162,9 +156,11 @@
 
     async function optimize(url, payload) {
       runButton.disabled = true;
+      pdfInputs.setBusy(true);
       manualScoreChanges = {};
       results.innerHTML = "";
       errors.innerHTML = "";
+      previewWarning.hidden = true;
       closeAthletePanel();
       try {
         const response = await fetch(url, {
@@ -177,6 +173,7 @@
       } catch (error) {
         errors.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
       } finally {
+        pdfInputs.setBusy(false);
         runButton.disabled = false;
       }
     }
@@ -249,7 +246,8 @@
 
     function currentFormState() {
       return {
-        schoolUrl: schoolUrlInput.value.trim(),
+        ...pdfInputs.state(),
+        schoolUrl: schoolUrlInput.disabled ? "" : schoolUrlInput.value.trim(),
         opponentUrls: opponentsInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
         injuredAthletes: injuredAthletesInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
         athleteEventLimits: collectAthleteEventLimits(),
@@ -270,6 +268,7 @@
       updateSeasonControls();
       schoolUrlInput.value = state.schoolUrl || "";
       opponentsInput.value = Array.isArray(state.opponentUrls) ? state.opponentUrls.join("\n") : "";
+      pdfInputs.restore(state);
       injuredAthletesInput.value = Array.isArray(state.injuredAthletes) ? state.injuredAthletes.join("\n") : "";
       teamEventLimitInput.value = ["2", "3", "4"].includes(String(state.teamEventLimit))
         ? String(state.teamEventLimit)
@@ -328,7 +327,7 @@
 
     function projectFileName(project) {
       const formState = project.form || {};
-      const teamId = String(formState.schoolUrl || "").match(/team\/(\d+)/)?.[1] || "lineup";
+      const teamId = formState.schoolPdf?.teamId || String(formState.schoolUrl || "").match(/team\/(\d+)/)?.[1] || "lineup";
       const division = formState.gender === "both" ? "both" : (formState.gender || activeDivision || "lineup");
       const date = new Date().toISOString().slice(0, 10);
       return `track-lineup-${safeFilePart(teamId)}-${safeFilePart(division)}-${date}.json`;
@@ -436,6 +435,10 @@
       document.querySelector("#opponent-count").textContent = currentResult.scraped?.opponent_records || 0;
       renderTeamScores(currentResult);
       renderScoreChange();
+      const previews = currentResult.edit_context?.preview_teams;
+      previewWarning.hidden = !Array.isArray(previews) || !previews.length;
+      previewWarning.textContent = previewWarning.hidden ? "" :
+        `Incomplete projections: Athletic.net only showed preview records for ${previews.join(", ")}. Hidden results were excluded.`;
       errors.innerHTML = (currentResult.errors || []).map(error => `<div class="error">${escapeHtml(error)}</div>`).join("");
       const eventPoints = currentResult.event_points || {};
       const cards = [];
@@ -1204,4 +1207,3 @@
         "'": "&#039;"
       }[char]));
     }
-  

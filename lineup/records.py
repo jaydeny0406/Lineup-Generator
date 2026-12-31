@@ -202,11 +202,17 @@ def scrape_team_data(
     try:
         payload = json.loads(fetch(athletic_api_url(team_id, season_id)))
         result = parse_athletic_api_data(payload, source_name, team_role, gender)
-        if result.performances:
-            return result
-        errors.append("Athletic.net API returned no matching individual event records.")
     except Exception as exc:
         errors.append(f"Athletic.net API failed: {exc}")
+    else:
+        if result.performances:
+            return result
+        if result.is_preview:
+            raise RuntimeError(
+                f"Athletic.net's preview for {source_name} has no visible individual marks "
+                "for this division."
+            )
+        errors.append("Athletic.net API returned no matching individual event records.")
 
     page_candidates: list[str] = []
     try:
@@ -260,6 +266,7 @@ def parse_athletic_api_data(
 ) -> ScrapeResult:
     """Parse Athletic.net's first-party event-records JSON response."""
     source_name = extract_athletic_api_team_name(payload) or source
+    is_preview = payload.get("signedOutPreview") is True
     records = payload.get("eventRecords")
     relay_members = payload.get("relayMembers")
     if not isinstance(records, list):
@@ -278,6 +285,9 @@ def parse_athletic_api_data(
 
     for record in records:
         if not isinstance(record, dict):
+            continue
+        # Hidden preview rows have no real result ID. Even plausible marks can be placeholders.
+        if is_preview and (not record.get("IDResult") or record["IDResult"] == "0"):
             continue
         record_gender = clean_text(str(record.get("Gender") or "")).upper()
         if wanted_gender and record_gender != wanted_gender:
@@ -360,6 +370,7 @@ def parse_athletic_api_data(
         dedupe_performances(performances),
         dedupe_relay_performances(relays),
         dedupe_performances(relay_splits),
+        is_preview=is_preview,
     )
 
 
@@ -1010,6 +1021,7 @@ def prepare_scrape_result_for_meet(
         relay_splits=[
             split for split in data.relay_splits if split.event in active_relay_bases
         ],
+        is_preview=data.is_preview,
     )
 
 

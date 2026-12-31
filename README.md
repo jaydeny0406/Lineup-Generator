@@ -73,11 +73,12 @@ The generated Render URL can stay unadvertised and shared only with beta testers
 
 - The app uses only Python's standard library for the server.
 - The scraper normalizes standard and Reader-prefixed Athletic.net event-records URLs, then uses Athletic.net's first-party event-records JSON endpoint.
+- When Athletic.net returns a signed-out preview, only visible results are used. A warning identifies affected schools because missing records can change the lineup and projected scores.
 - If the API is unavailable, the app can still fall back to HTML/text parsing and Reader URL variants.
 - If `beautifulsoup4` is installed, fallback HTML parsing uses it for cleaner table extraction. If not, it uses the standard library.
 - The optimizer enforces the selected two-, three-, or four-event cap for the user's school and avoids consecutive running races.
 - Before assigning individual races, the optimizer reserves the earliest sprint relay's fully stacked team, preferring the fastest historical team unless a synthetic team is faster.
-- Projected individual-event fields include only each opponent team's best three athletes per event.
-- Relay projections include exactly one entry per opponent school: its fastest recorded relay, or one synthetic relay if it has no recorded team.
+- Each opponent gets a standalone lineup with no other teams, using the selected meet program, unavailable list, and standard four-event cap. Your school is then optimized against their selected individual entries and fatigue-adjusted marks.
+- Opponents' standalone relay assignments count toward workload. For head-to-head relay scoring, each opponent contributes only its fastest available historical time per event, with no adjustment or synthetic fallback.
 - Finalization checks every event in the selected outdoor or indoor meet program. Relays below five projected points use depth runners instead of being omitted.
 - Individual scoring is `10 8 6 5 4 3 2 1`; relay scoring is `10 8 6 4 2`.
