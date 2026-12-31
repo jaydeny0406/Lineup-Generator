@@ -40,12 +40,12 @@ Check the running build at `http://127.0.0.1:8000/api/health`.
 - `app.py`: HTTP routes, server startup, and compatibility exports for existing imports.
 - `lineup/domain.py`: event definitions, meet profiles, data models, and shared rules.
 - `lineup/records.py`: Athletic.net fetching and record parsing.
-- `lineup/pdf_import.py`: uploaded event-records PDF parsing.
+- `lineup/pdf_records.py`: reading uploaded event-records PDFs and serving them to the optimizer in place of links.
 - `lineup/optimizer.py`: individual/relay selection and lineup improvements.
 - `lineup/scoring.py`: fatigue, projected places, and team scoring.
 - `lineup/edits.py`: manual-edit context and rescoring.
 - `lineup/service.py`: request validation and division-level orchestration.
-- `ui/index.html`, `ui/styles.css`, `ui/app.js`: page structure, styles, and interactions. The server assembles these into the existing page response.
+- `ui/index.html`, `ui/styles.css`, `ui/app.js`, `ui/pdf.js`: page structure, styles, and interactions. The server assembles these into the existing page response.
 
 Place new code in the module that owns its behavior; `app.py` should remain a small entry point. Run `python -m unittest` after changes. `test_data/sample_event_records.pdf` is a made-up team for testing; do not commit real team PDFs.
 
@@ -75,14 +75,16 @@ The generated Render URL can stay unadvertised and shared only with beta testers
 ## Notes
 
 - The app uses only Python's standard library for the server. `pypdf` (in `requirements.txt`) reads uploaded PDFs; `restart.ps1` installs it when it is missing.
-- PDF results are matched to athletes by the athlete ID in each name's link, because Athletic.net shortens long names on the page. A shortened name is completed when Athletic.net shows it publicly; otherwise it appears as `Andrew Sampl…`. Injured-athlete and event-limit entries can use the full name either way.
+- PDF results are matched to athletes by the athlete ID in each name's link, because Athletic.net shortens long names on the page. A shortened name is completed when Athletic.net shows it publicly; coaches can type in the rest under `Review shortened names`. Injured-athlete and event-limit entries can use the full name when only one athlete fits it.
+- Results that Athletic.net hides or that cannot be read are left out of an uploaded PDF, and the page says how many.
 - Links are read as a signed-out visitor, whatever Athletic.net account the coach has.
 - The scraper normalizes standard and Reader-prefixed Athletic.net event-records URLs, then uses Athletic.net's first-party event-records JSON endpoint.
+- When Athletic.net returns a signed-out preview, only visible results are used. A warning identifies affected schools because missing records can change the lineup and projected scores.
 - If the API is unavailable, the app can still fall back to HTML/text parsing and Reader URL variants.
 - If `beautifulsoup4` is installed, fallback HTML parsing uses it for cleaner table extraction. If not, it uses the standard library.
 - The optimizer enforces the selected two-, three-, or four-event cap for the user's school and avoids consecutive running races.
 - Before assigning individual races, the optimizer reserves the earliest sprint relay's fully stacked team, preferring the fastest historical team unless a synthetic team is faster.
-- Projected individual-event fields include only each opponent team's best three athletes per event.
-- Relay projections include exactly one entry per opponent school: its fastest recorded relay, or one synthetic relay if it has no recorded team.
+- Each opponent gets a standalone lineup with no other teams, using the selected meet program, unavailable list, and standard four-event cap. Your school is then optimized against their selected individual entries and fatigue-adjusted marks.
+- Opponents' standalone relay assignments count toward workload. For head-to-head relay scoring, each opponent contributes only its fastest available historical time per event, with no adjustment or synthetic fallback.
 - Finalization checks every event in the selected outdoor or indoor meet program. Relays below five projected points use depth runners instead of being omitted.
 - Individual scoring is `10 8 6 5 4 3 2 1`; relay scoring is `10 8 6 4 2`.

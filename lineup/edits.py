@@ -41,6 +41,8 @@ def attach_edit_context(
     opponent_relay_splits: list[Performance] | None = None,
     athlete_event_limits: dict[str, int] | None = None,
     team_event_limit: int = MAX_EVENTS_PER_ATHLETE,
+    *,
+    preview_teams: list[str] | None = None,
 ) -> LineupResult:
     """Attach compact source data needed for coach edits and rescoring."""
     result.edit_context = build_edit_context(
@@ -53,6 +55,8 @@ def attach_edit_context(
         athlete_event_limits or {},
         team_event_limit,
     )
+    if preview_teams:
+        result.edit_context["preview_teams"] = preview_teams
     return result
 
 
@@ -230,6 +234,7 @@ def _rescore_edited_result_active(payload: dict[str, Any]) -> LineupResult:
         opponent_relay_splits,
         athlete_event_limits,
         team_event_limit,
+        preview_teams=context.get("preview_teams"),
     )
 
 

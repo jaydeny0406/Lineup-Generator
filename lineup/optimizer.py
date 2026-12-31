@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from dataclasses import replace
 from itertools import combinations
 from typing import Any
 
@@ -2153,20 +2154,22 @@ def scrape_result_source(data: ScrapeResult, fallback: str) -> str:
 def build_independent_team_projection(
     data: ScrapeResult, fallback_source: str, projected_role: str
 ) -> TeamMeetProjection:
-    """Generate one team's lineup as if it were entered by itself."""
+    """Optimize a team alone, then score its relays using only recorded times."""
     source = scrape_result_source(data, fallback_source)
+    # Priority and trial scoring only credit the team playing the "school" role.
+    school = [replace(perf, team_role="school") for perf in data.performances]
     raw_lineup = build_lineup(
-        data.performances,
-        [],
-        data.relay_history,
-        [],
-        data.relay_splits,
-        [],
+        school,
+        opponents=[],
+        school_relay_history=data.relay_history,
+        school_relay_splits=data.relay_splits,
     )
+    # The selected relay legs count toward workloads, even though the head-to-head
+    # relay entry uses the fastest available historical time without adjustments.
     entries, _generated_relay_entries = build_projected_meet_entries(
         raw_lineup["lineup"],
         raw_lineup["relays"],
-        data.performances,
+        school,
         source,
         projected_role,
     )

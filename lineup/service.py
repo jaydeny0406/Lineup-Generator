@@ -30,11 +30,7 @@ from .optimizer import (
     build_independent_team_projection,
     build_lineup,
     collect_athlete_events,
-    fastest_historic_relay_entries,
-    scrape_result_source,
-    top_opponent_individual_entries,
 )
-from .pdf_import import scrape_result_from_import
 from .records import (
     parse_mark,
     prepare_scrape_result_for_meet,
@@ -188,21 +184,12 @@ def filter_injured_athletes(data: ScrapeResult, injured_athletes: list[str]) -> 
         for relay in data.relay_history
         if all(normalize_athlete_name(athlete) not in injured for athlete in relay.athletes)
     ]
-    return ScrapeResult(performances, relay_history, relay_splits)
-
-
-def load_team_records(
-    source: str | dict[str, Any], team_role: str, label: str, gender: str, scrape: Any
-) -> ScrapeResult:
-    """Read one team from its Athletic.net link or its uploaded PDF."""
-    if isinstance(source, dict):
-        return scrape_result_from_import(source, team_role, label, gender)
-    return scrape(source, team_role, label, gender)
+    return ScrapeResult(performances, relay_history, relay_splits, is_preview=data.is_preview)
 
 
 def run_optimizer(
-    school_url: str | dict[str, Any],
-    opponent_urls: list[str | dict[str, Any]],
+    school_url: str,
+    opponent_urls: list[str],
     gender: str = "mens",
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
@@ -211,16 +198,13 @@ def run_optimizer(
     team_event_limit: Any = MAX_EVENTS_PER_ATHLETE,
     *, scrape_team_data_fn=None,
 ) -> LineupResult:
-    """Activate a meet profile, validate its links, and run the optimizer.
-
-    Each team is an Athletic.net link or the payload of an uploaded event-records PDF.
-    """
+    """Activate a meet profile, validate its links, and run the optimizer."""
     meet_config = meet_config_for(season_type, indoor_sprint_distance)
     normalized_team_event_limit = normalize_team_event_limit(team_event_limit)
     token = ACTIVE_MEET_CONFIG.set(meet_config)
     try:
         entered_urls = [school_url, *opponent_urls]
-        if any(isinstance(url, dict) or "athletic.net" in url.lower() for url in entered_urls):
+        if any("athletic.net" in url.lower() for url in entered_urls):
             url_errors = validate_meet_urls(school_url, opponent_urls, meet_config.season_type)
             if url_errors:
                 return LineupResult(
@@ -250,8 +234,8 @@ def run_optimizer(
 
 
 def _run_optimizer_active(
-    school_url: str | dict[str, Any],
-    opponent_urls: list[str | dict[str, Any]],
+    school_url: str,
+    opponent_urls: list[str],
     gender: str = "mens",
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
@@ -268,14 +252,17 @@ def _run_optimizer_active(
     school_relay_history: list[RelayPerformance] = []
     school_relay_splits: list[Performance] = []
     opponent_results: list[tuple[int, ScrapeResult]] = []
+    preview_teams: list[str] = []
     normalized_event_limits = normalize_athlete_event_limits(athlete_event_limits)
     normalized_team_event_limit = normalize_team_event_limit(team_event_limit)
     effective_event_limits = dict(normalized_event_limits)
     try:
-        school_result = load_team_records(school_url, "school", "Your Team", gender, scrape)
+        school_result = scrape(school_url, "school", "Your Team", gender)
         school_result = filter_injured_athletes(school_result, injured_athletes or [])
         school_result = prepare_scrape_result_for_meet(school_result, current_meet_config())
         school = school_result.performances
+        if school_result.is_preview and school:
+            preview_teams.append(school[0].source or "Your Team")
         school_relay_history = school_result.relay_history
         school_relay_splits = school_result.relay_splits
         effective_event_limits = apply_team_event_limit_to_school(
@@ -286,12 +273,10 @@ def _run_optimizer_active(
     except Exception as exc:
         errors.append(str(exc))
     for index, url in enumerate(opponent_urls, start=1):
-        if isinstance(url, str) and not url.strip():
+        if not url.strip():
             continue
         try:
-            opponent_result = load_team_records(
-                url, "opponent", f"Opponent {index}", gender, scrape
-            )
+            opponent_result = scrape(url, "opponent", f"Opponent {index}", gender)
             opponent_result = filter_injured_athletes(opponent_result, injured_athletes or [])
             opponent_result = prepare_scrape_result_for_meet(
                 opponent_result, current_meet_config()
@@ -318,17 +303,15 @@ def _run_optimizer_active(
 
     opponent_teams: list[str] = []
     for index, opponent_result in opponent_results:
-        source = scrape_result_source(opponent_result, f"Opponent {index}")
-        opponent_teams.append(source)
-        individual_entries = top_opponent_individual_entries(opponent_result, source)
-        relay_entries = fastest_historic_relay_entries(
-            opponent_result.relay_history,
-            source,
-            PROJECTED_OPPONENT_ROLE,
+        projection = build_independent_team_projection(
+            opponent_result, f"Opponent {index}", PROJECTED_OPPONENT_ROLE
         )
-        competition_opponents.extend(individual_entries)
-        competition_opponents.extend(relay_entries)
-        opponent_relay_entries.extend(relay_entries)
+        opponent_teams.append(projection.source)
+        if opponent_result.is_preview:
+            preview_teams.append(projection.source)
+        competition_opponents.extend(projection.entries)
+        competition_opponents.extend(projection.relay_entries)
+        opponent_relay_entries.extend(projection.relay_entries)
 
     raw_lineup = build_lineup(
         school,
@@ -396,12 +379,13 @@ def _run_optimizer_active(
         [],
         effective_event_limits,
         normalized_team_event_limit,
+        preview_teams=preview_teams,
     )
 
 
 def run_optimizer_both(
-    school_url: str | dict[str, Any],
-    opponent_urls: list[str | dict[str, Any]],
+    school_url: str,
+    opponent_urls: list[str],
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
     season_type: str = "outdoor",

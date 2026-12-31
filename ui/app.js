@@ -10,18 +10,13 @@
     const schoolUrlInput = document.querySelector("#school-url");
     const genderInput = document.querySelector("#gender");
     const opponentsInput = document.querySelector("#opponents");
-    const schoolFileButton = document.querySelector("#school-file-button");
-    const schoolFileInput = document.querySelector("#school-file");
-    const schoolFileList = document.querySelector("#school-file-list");
-    const opponentFileButton = document.querySelector("#opponent-file-button");
-    const opponentFilesInput = document.querySelector("#opponent-files");
-    const opponentFileList = document.querySelector("#opponent-file-list");
     const injuredAthletesInput = document.querySelector("#injured-athletes");
     const teamEventLimitInput = document.querySelector("#team-event-limit");
     const athleteLimitList = document.querySelector("#athlete-limit-list");
     const addAthleteLimitButton = document.querySelector("#add-athlete-limit");
     const results = document.querySelector("#results");
     const errors = document.querySelector("#errors");
+    const previewWarning = document.querySelector("#preview-warning");
     const divisionTabs = document.querySelector("#division-tabs");
     const eventSortControls = document.querySelector("#event-sort");
     const athletePanel = document.querySelector("#athlete-panel");
@@ -34,7 +29,7 @@
     const scoreChange = document.querySelector("#score-change");
     const scoreChangeDelta = document.querySelector("#score-change-delta");
     const scoreChangeDetail = document.querySelector("#score-change-detail");
-    const APP_BUILD_VERSION = "2026.12.29-pdf-upload-v32";
+    const APP_BUILD_VERSION = "2026.12.31-combined-pdf-upload-v33";
     const PROJECT_SCHEMA_VERSION = 1;
     const OUTDOOR_EVENT_SORT_ORDERS = {
       schedule: [
@@ -78,38 +73,15 @@
     let panelDrag = null;
     let editState = null;
     let manualScoreChanges = {};
-    // Each upload is {id, fileName, status: "pending" | "ready" | "failed", records, error}.
-    let schoolUploads = [];
-    let opponentUploads = [];
-    let nextUploadId = 1;
-    let isGenerating = false;
 
+    const pdfInputs = setupPdfInputs();
     seasonTypeInput.addEventListener("change", updateSeasonControls);
     updateSeasonControls();
 
-    schoolFileButton.addEventListener("click", () => schoolFileInput.click());
-    opponentFileButton.addEventListener("click", () => opponentFilesInput.click());
-    schoolFileInput.addEventListener("change", () => uploadRecordsFiles("school", schoolFileInput));
-    opponentFilesInput.addEventListener("change", () => uploadRecordsFiles("opponent", opponentFilesInput));
-    [schoolFileList, opponentFileList].forEach(list => list.addEventListener("click", (event) => {
-      const removeButton = event.target.closest("[data-remove-upload]");
-      if (removeButton) removeUpload(Number(removeButton.dataset.removeUpload));
-    }));
-
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      await optimize("/api/optimize", {
-        schoolUrl: schoolUrlInput.value.trim(),
-        schoolFile: readyRecords(schoolUploads)[0] || null,
-        opponentUrls: opponentsInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
-        opponentFiles: readyRecords(opponentUploads),
-        injuredAthletes: injuredAthletesInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
-        athleteEventLimits: collectAthleteEventLimits(),
-        teamEventLimit: Number(teamEventLimitInput.value),
-        gender: genderInput.value,
-        seasonType: seasonTypeInput.value,
-        indoorSprintDistance: indoorSprintDistanceInput.value
-      });
+      const payload = currentFormState();
+      if (pdfInputs.validate(payload)) await optimize("/api/optimize", payload);
     });
 
     addAthleteLimitButton.addEventListener("click", () => addAthleteLimitRow());
@@ -182,90 +154,13 @@
       if (currentResult) renderSingle(currentResult);
     });
 
-    async function uploadRecordsFiles(role, input) {
-      const files = [...input.files];
-      input.value = "";
-      if (!files.length) return;
-      const uploads = files.map(file => ({id: nextUploadId++, fileName: file.name, status: "pending", file}));
-      if (role === "school") schoolUploads = uploads.slice(0, 1);
-      else opponentUploads = [...opponentUploads, ...uploads];
-      renderUploads();
-      for (const upload of role === "school" ? schoolUploads : uploads) {
-        try {
-          const response = await fetch("/api/import-records", {
-            method: "POST",
-            headers: {"Content-Type": "application/pdf"},
-            body: upload.file
-          });
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.error || "That PDF could not be read.");
-          upload.records = data;
-          upload.status = "ready";
-        } catch (error) {
-          upload.error = error.message;
-          upload.status = "failed";
-        }
-        delete upload.file;
-        renderUploads();
-      }
-    }
-
-    function removeUpload(id) {
-      schoolUploads = schoolUploads.filter(upload => upload.id !== id);
-      opponentUploads = opponentUploads.filter(upload => upload.id !== id);
-      renderUploads();
-    }
-
-    function readyRecords(uploads) {
-      return uploads.filter(upload => upload.status === "ready").map(upload => upload.records);
-    }
-
-    function renderUploads() {
-      schoolFileList.innerHTML = schoolUploads.map(renderUpload).join("");
-      opponentFileList.innerHTML = opponentUploads.map(renderUpload).join("");
-      // A readable school file replaces the link, so only one school source is ever shown.
-      schoolUrlInput.hidden = schoolUploads.some(upload => upload.status !== "failed");
-      schoolFileButton.textContent = schoolUploads.length ? "Upload a different PDF" : "Or upload PDF";
-      opponentFileButton.textContent = opponentUploads.length ? "Add more PDFs" : "Or upload PDFs";
-      updateRunButton();
-    }
-
-    function updateRunButton() {
-      const uploading = [...schoolUploads, ...opponentUploads].some(upload => upload.status === "pending");
-      runButton.disabled = isGenerating || uploading;
-    }
-
-    function renderUpload(upload) {
-      const records = upload.records || {};
-      const counts = records.counts || {};
-      const title = upload.status === "ready" ? records.teamName || upload.fileName : upload.fileName;
-      const detail = {
-        pending: "Reading results...",
-        failed: "Not used",
-        ready: `${records.year} ${titleCase(String(records.seasonType || ""))} - ${Number(counts.mens || 0)} mens and ${Number(counts.womens || 0)} womens results`
-      }[upload.status];
-      const messages = upload.status === "failed" ? [upload.error] : records.warnings || [];
-      return `
-        <div class="records-file ${upload.status}">
-          <div><strong>${escapeHtml(title)}</strong><span class="muted">${escapeHtml(detail)}</span></div>
-          <button class="records-file-remove" type="button" data-remove-upload="${upload.id}" aria-label="Remove ${escapeHtml(title)}">x</button>
-          ${messages.map(message => `<div class="records-file-message">${escapeHtml(message)}</div>`).join("")}
-        </div>
-      `;
-    }
-
-    function restoreUploads(records) {
-      return (Array.isArray(records) ? records : [records])
-        .filter(item => item && typeof item === "object" && item.divisions)
-        .map(item => ({id: nextUploadId++, fileName: item.teamName || "Uploaded PDF", status: "ready", records: item}));
-    }
-
     async function optimize(url, payload) {
-      isGenerating = true;
-      updateRunButton();
+      runButton.disabled = true;
+      pdfInputs.setBusy(true);
       manualScoreChanges = {};
       results.innerHTML = "";
       errors.innerHTML = "";
+      previewWarning.hidden = true;
       closeAthletePanel();
       try {
         const response = await fetch(url, {
@@ -278,8 +173,8 @@
       } catch (error) {
         errors.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
       } finally {
-        isGenerating = false;
-        updateRunButton();
+        pdfInputs.setBusy(false);
+        runButton.disabled = false;
       }
     }
 
@@ -351,10 +246,9 @@
 
     function currentFormState() {
       return {
-        schoolUrl: schoolUrlInput.value.trim(),
-        schoolFile: readyRecords(schoolUploads)[0] || null,
+        ...pdfInputs.state(),
+        schoolUrl: schoolUrlInput.disabled ? "" : schoolUrlInput.value.trim(),
         opponentUrls: opponentsInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
-        opponentFiles: readyRecords(opponentUploads),
         injuredAthletes: injuredAthletesInput.value.split(/\n+/).map(x => x.trim()).filter(Boolean),
         athleteEventLimits: collectAthleteEventLimits(),
         teamEventLimit: Number(teamEventLimitInput.value),
@@ -374,9 +268,7 @@
       updateSeasonControls();
       schoolUrlInput.value = state.schoolUrl || "";
       opponentsInput.value = Array.isArray(state.opponentUrls) ? state.opponentUrls.join("\n") : "";
-      schoolUploads = restoreUploads(state.schoolFile);
-      opponentUploads = restoreUploads(state.opponentFiles);
-      renderUploads();
+      pdfInputs.restore(state);
       injuredAthletesInput.value = Array.isArray(state.injuredAthletes) ? state.injuredAthletes.join("\n") : "";
       teamEventLimitInput.value = ["2", "3", "4"].includes(String(state.teamEventLimit))
         ? String(state.teamEventLimit)
@@ -435,9 +327,7 @@
 
     function projectFileName(project) {
       const formState = project.form || {};
-      const teamId = formState.schoolFile?.teamId
-        || String(formState.schoolUrl || "").match(/team\/(\d+)/)?.[1]
-        || "lineup";
+      const teamId = formState.schoolPdf?.teamId || String(formState.schoolUrl || "").match(/team\/(\d+)/)?.[1] || "lineup";
       const division = formState.gender === "both" ? "both" : (formState.gender || activeDivision || "lineup");
       const date = new Date().toISOString().slice(0, 10);
       return `track-lineup-${safeFilePart(teamId)}-${safeFilePart(division)}-${date}.json`;
@@ -545,6 +435,10 @@
       document.querySelector("#opponent-count").textContent = currentResult.scraped?.opponent_records || 0;
       renderTeamScores(currentResult);
       renderScoreChange();
+      const previews = currentResult.edit_context?.preview_teams;
+      previewWarning.hidden = !Array.isArray(previews) || !previews.length;
+      previewWarning.textContent = previewWarning.hidden ? "" :
+        `Incomplete projections: Athletic.net only showed preview records for ${previews.join(", ")}. Hidden results were excluded.`;
       errors.innerHTML = (currentResult.errors || []).map(error => `<div class="error">${escapeHtml(error)}</div>`).join("");
       const eventPoints = currentResult.event_points || {};
       const cards = [];
@@ -1313,4 +1207,3 @@
         "'": "&#039;"
       }[char]));
     }
-  

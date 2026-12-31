@@ -10,7 +10,7 @@
 <body>
   <header>
     <h1>Track Lineup Optimizer</h1>
-    <div class="version">Build 2026.12.29-v32</div>
+    <div class="version">Build 2026.12.31-v33</div>
   </header>
   <main>
     <aside>
@@ -27,17 +27,20 @@
             <option value="60">60m and 60m Hurdles</option>
           </select>
         </div>
-        <label for="school-url">School Athletic.net event records</label>
-        <input id="school-url" name="schoolUrl" placeholder="Paste Athletic.net event records URL">
-        <div id="school-file-list" class="records-file-list" aria-live="polite"></div>
-        <button id="school-file-button" class="secondary upload-button" type="button">Or upload PDF</button>
-        <input class="file-input-hidden" id="school-file" type="file" accept="application/pdf,.pdf">
-        <details class="upload-help">
+        <div class="source-heading">
+          <label for="school-url">School event records</label>
+          <button type="button" class="pdf-button" id="pick-school">Upload PDF</button>
+          <input class="file-input-hidden" id="school-pdf" type="file" accept="application/pdf,.pdf">
+        </div>
+        <input id="school-url" name="schoolUrl" aria-label="School Athletic.net event records URL" placeholder="Paste Athletic.net event records URL">
+        <div id="school-files"></div>
+        <div id="school-status" class="file-status" role="status"></div>
+        <details class="pdf-help">
           <summary>How to save the PDF</summary>
           <ol>
             <li>Sign in to Athletic.net in Chrome or Edge and open the team's Event Records page.</li>
             <li>Press Ctrl+P (Cmd+P on a Mac).</li>
-            <li>Choose Save as PDF, save it, then upload the file here.</li>
+            <li>Choose Save as PDF with all pages, save it, then upload the file here.</li>
           </ol>
         </details>
         <label for="gender">Division</label>
@@ -46,11 +49,14 @@
           <option value="womens">Womens</option>
           <option value="both">Both</option>
         </select>
-        <label for="opponents">Opponent event records</label>
-        <textarea id="opponents" name="opponents" placeholder="One URL per line"></textarea>
-        <div id="opponent-file-list" class="records-file-list" aria-live="polite"></div>
-        <button id="opponent-file-button" class="secondary upload-button" type="button">Or upload PDFs</button>
-        <input class="file-input-hidden" id="opponent-files" type="file" accept="application/pdf,.pdf" multiple>
+        <div class="source-heading">
+          <label for="opponents">Opponent records</label>
+          <button type="button" class="pdf-button" id="pick-opponents">Add PDFs</button>
+          <input class="file-input-hidden" id="opponent-pdfs" type="file" accept="application/pdf,.pdf" multiple>
+        </div>
+        <textarea id="opponents" name="opponents" aria-label="Opponent event records URLs" placeholder="One URL per line"></textarea>
+        <div id="opponent-files"></div>
+        <div id="opponent-status" class="file-status" role="status"></div>
         <label for="injured-athletes">Injured / unavailable athletes</label>
         <textarea id="injured-athletes" name="injuredAthletes" placeholder="One unavailable athlete per line, including opponents"></textarea>
         <label for="team-event-limit">Limit every school athlete to</label>
@@ -81,6 +87,7 @@
           <button class="sort-option" data-sort="schedule" type="button">Schedule</button>
         </div>
       </div>
+      <div id="preview-warning" class="preview-warning" role="status" hidden></div>
       <div id="errors"></div>
       <div class="summary">
         <div class="metric"><strong id="total-points">0</strong><span>projected points</span></div>
@@ -108,6 +115,7 @@
       <ul id="athlete-panel-events" class="athlete-event-list"></ul>
     </div>
   </div>
+  <script>__INLINE_PDF_JS__</script>
   <script>__INLINE_JS__</script>
 </body>
 </html>

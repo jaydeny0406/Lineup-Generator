@@ -10,7 +10,7 @@ from typing import Any
 
 INDIVIDUAL_POINTS = [10, 8, 6, 5, 4, 3, 2, 1]
 RELAY_POINTS = [10, 8, 6, 4, 2]
-APP_VERSION = "2026.12.29-pdf-upload-v32"
+APP_VERSION = "2026.12.31-combined-pdf-upload-v33"
 MAX_EVENTS_PER_ATHLETE = 4
 MAX_INDIVIDUAL_ENTRIES = 3
 ELITE_ATHLETE_COUNT = 5
@@ -231,6 +231,7 @@ class ScrapeResult:
     performances: list[Performance]
     relay_history: list[RelayPerformance]
     relay_splits: list[Performance] = field(default_factory=list)
+    is_preview: bool = False
 
 
 @dataclass

@@ -7,8 +7,10 @@ import os
 import sys
 import traceback
 from dataclasses import asdict
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Any
 
 from lineup.domain import *
@@ -16,15 +18,20 @@ from lineup.records import *
 from lineup.optimizer import *
 from lineup.scoring import *
 from lineup.edits import *
-from lineup.pdf_import import *
 from lineup.service import *
 from lineup import records as _records
 from lineup import service as _service
+from lineup.pdf_records import (
+    MAX_PDF_BYTES, fill_public_names, parse_records_pdf, prepare_pdf_sources,
+)
 
 
 _UI = Path(__file__).resolve().parent / "ui"
+_PDF_SLOT = BoundedSemaphore(1)
+_PDF_WAIT_SECONDS = 45
 HTML_PAGE = (_UI / "index.html").read_text(encoding="utf-8")
 HTML_PAGE = HTML_PAGE.replace("__INLINE_CSS__", (_UI / "styles.css").read_text(encoding="utf-8"))
+HTML_PAGE = HTML_PAGE.replace("__INLINE_PDF_JS__", (_UI / "pdf.js").read_text(encoding="utf-8"))
 HTML_PAGE = HTML_PAGE.replace("__INLINE_JS__", (_UI / "app.js").read_text(encoding="utf-8"))
 
 
@@ -36,8 +43,8 @@ def scrape_team_data(
 
 
 def run_optimizer(
-    school_url: str | dict[str, Any],
-    opponent_urls: list[str | dict[str, Any]],
+    school_url: str,
+    opponent_urls: list[str],
     gender: str = "mens",
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
@@ -54,8 +61,8 @@ def run_optimizer(
 
 
 def run_optimizer_both(
-    school_url: str | dict[str, Any],
-    opponent_urls: list[str | dict[str, Any]],
+    school_url: str,
+    opponent_urls: list[str],
     injured_athletes: list[str] | None = None,
     athlete_event_limits: Any = None,
     season_type: str = "outdoor",
@@ -90,8 +97,26 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if self.path == "/api/import-records":
-                self.import_records(length)
+            if length < 0 or length > MAX_PDF_BYTES:
+                self.send_json({"errors": [f"Request exceeds the {MAX_PDF_BYTES // (1024 * 1024)} MB limit."]}, status=413)
+                return
+            if self.path == "/api/records-pdf":
+                if self.headers.get_content_type() != "application/pdf":
+                    self.send_json({"errors": ["Choose an Event Records PDF."]}, status=415)
+                    return
+                content = self.rfile.read(length)
+                # Read one PDF at a time to limit memory; others wait their turn.
+                if not _PDF_SLOT.acquire(timeout=_PDF_WAIT_SECONDS):
+                    self.send_json({"errors": ["Another PDF is being read. Try again shortly."]}, status=503)
+                    return
+                try:
+                    team = parse_records_pdf(content)
+                except ValueError as exc:
+                    self.send_json({"errors": [str(exc)]}, status=400)
+                    return
+                finally:
+                    _PDF_SLOT.release()
+                self.send_json(fill_public_names(team))
                 return
             payload = json.loads(self.rfile.read(length) or b"{}")
             if self.path == "/api/rescore":
@@ -120,19 +145,24 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
                 )
                 return
-            school_url = payload.get("schoolFile") or clean_text(payload.get("schoolUrl", ""))
-            opponent_urls = payload.get("opponentUrls", [])
             injured_athletes = payload.get("injuredAthletes", [])
             athlete_event_limits = payload.get("athleteEventLimits", [])
             team_event_limit = payload.get("teamEventLimit", MAX_EVENTS_PER_ATHLETE)
             gender = clean_text(payload.get("gender", "mens")).lower() or "mens"
-            if not school_url:
-                self.send_json({"errors": ["Enter your school's Athletic.net event records URL or upload its PDF."], "total_points": 0}, status=400)
+            if gender not in {"mens", "womens", "both", "all"}:
+                self.send_json({"errors": [f"Unknown division: {gender}"], "total_points": 0}, status=400)
                 return
-            cleaned_opponent_urls = [
-                *(clean_text(url) for url in opponent_urls),
-                *payload.get("opponentFiles", []),
-            ]
+            try:
+                school_url, cleaned_opponent_urls, read_team = prepare_pdf_sources(
+                    payload, season_type, gender, scrape_team_data
+                )
+            except (ValueError, RuntimeError) as exc:
+                self.send_json({"errors": [str(exc)]}, status=400)
+                return
+            except (KeyError, TypeError, AttributeError):
+                self.send_json({"errors": ["Invalid records. Check your links or upload the PDF again."]}, status=400)
+                return
+            optimize = partial(_service.run_optimizer, scrape_team_data_fn=read_team)
             cleaned_injured_athletes = [clean_text(name) for name in injured_athletes]
             try:
                 cleaned_event_limits = normalize_athlete_event_limits(athlete_event_limits)
@@ -142,7 +172,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if gender in {"both", "all"}:
                 self.send_json(
-                    run_optimizer_both(
+                    _service.run_optimizer_both(
                         school_url,
                         cleaned_opponent_urls,
                         cleaned_injured_athletes,
@@ -150,13 +180,11 @@ class AppHandler(BaseHTTPRequestHandler):
                         season_type,
                         indoor_sprint_distance,
                         cleaned_team_event_limit,
+                        optimize_fn=optimize,
                     )
                 )
                 return
-            if gender not in {"mens", "womens"}:
-                self.send_json({"errors": [f"Unknown division: {gender}"], "total_points": 0}, status=400)
-                return
-            result = run_optimizer(
+            result = optimize(
                 school_url,
                 cleaned_opponent_urls,
                 gender,
@@ -172,19 +200,6 @@ class AppHandler(BaseHTTPRequestHandler):
                 {"errors": [str(exc), traceback.format_exc(limit=1)], "total_points": 0, "lineup": {}, "relays": {}},
                 status=500,
             )
-
-    def import_records(self, length: int) -> None:
-        """Read an uploaded event-records PDF and return its results to the browser."""
-        if length > MAX_PDF_BYTES:
-            self.close_connection = True
-            self.send_json(
-                {"error": f"That PDF is larger than {MAX_PDF_BYTES // (1024 * 1024)} MB."}, status=413
-            )
-            return
-        try:
-            self.send_json(import_event_records_pdf(self.rfile.read(length)))
-        except PdfImportError as exc:
-            self.send_json({"error": str(exc)}, status=400)
 
     def log_message(self, format: str, *args: Any) -> None:
         return
