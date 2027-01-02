@@ -19,6 +19,8 @@
     const previewWarning = document.querySelector("#preview-warning");
     const divisionTabs = document.querySelector("#division-tabs");
     const eventSortControls = document.querySelector("#event-sort");
+    const unitControls = document.querySelector("#field-units");
+    const teamTabs = document.querySelector("#team-tabs");
     const athletePanel = document.querySelector("#athlete-panel");
     const athletePanelHead = document.querySelector("#athlete-panel-head");
     const athletePanelName = document.querySelector("#athlete-panel-name");
@@ -29,7 +31,7 @@
     const scoreChange = document.querySelector("#score-change");
     const scoreChangeDelta = document.querySelector("#score-change-delta");
     const scoreChangeDetail = document.querySelector("#score-change-detail");
-    const APP_BUILD_VERSION = "2026.12.31-combined-pdf-upload-v33";
+    const APP_BUILD_VERSION = "2027.01.02-opponent-lineups-units-v34";
     const PROJECT_SCHEMA_VERSION = 1;
     const OUTDOOR_EVENT_SORT_ORDERS = {
       schedule: [
@@ -49,6 +51,10 @@
     const DISTANCE_EVENTS = new Set(["4x800 relay", "800m", "1600m", "3200m"]);
     const LONG_DISTANCE_EVENTS = new Set(["1600m", "3200m"]);
     const DISTANCE_THREE_EVENT_ALLOWED_EVENTS = new Set(["4x800 relay", "800m", "400m", "4x400 relay"]);
+    const MAX_EVENTS = 4;
+    const MAX_ENTRIES = 3;
+    const OPEN_SPOT = "open-spot";
+    const UNITS_KEY = "fieldUnits";
     const OUTDOOR_RUNNING_ORDER = {
       "4x800 relay": 1,
       "4x100 relay": 2,
@@ -67,6 +73,9 @@
     let activeDivision = "mens";
     let currentResult = null;
     let activeEventSort = "distance";
+    let fieldUnits = storedFieldUnits();
+    // The opponent whose lineup is on screen, or "" for the user's own team.
+    let activeOpponent = "";
     let athleteIndex = new Map();
     let selectedAthleteKey = "";
     let selectedEventInfo = "";
@@ -77,6 +86,7 @@
     const pdfInputs = setupPdfInputs();
     seasonTypeInput.addEventListener("change", updateSeasonControls);
     updateSeasonControls();
+    updateUnitControls();
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -98,6 +108,12 @@
         event.stopPropagation();
         if (event.target.closest(".event-info-popover")) return;
         toggleEventInfo(infoButton.dataset.eventInfo || "");
+        return;
+      }
+      const openSpot = event.target.closest("[data-open-event]");
+      if (openSpot) {
+        closeEventInfo();
+        startCoachEdit("fill", "", openSpot.dataset.openEvent);
         return;
       }
       const button = event.target.closest(".athlete-chip");
@@ -153,11 +169,28 @@
       updateEventSortControls();
       if (currentResult) renderSingle(currentResult);
     });
+    unitControls.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-units]");
+      if (!button || button.dataset.units === fieldUnits) return;
+      fieldUnits = button.dataset.units;
+      try { localStorage.setItem(UNITS_KEY, fieldUnits); } catch { /* Private windows may block storage. */ }
+      updateUnitControls();
+      if (currentResult) renderSingle(currentResult);
+    });
+    teamTabs.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-team]");
+      if (!button || button.dataset.team === activeOpponent) return;
+      activeOpponent = button.dataset.team;
+      renderSingle(currentResult);
+      teamTabs.querySelector(".active").focus();
+    });
 
     async function optimize(url, payload) {
       runButton.disabled = true;
       pdfInputs.setBusy(true);
       manualScoreChanges = {};
+      activeOpponent = "";
+      teamTabs.hidden = true;
       results.innerHTML = "";
       errors.innerHTML = "";
       previewWarning.hidden = true;
@@ -230,6 +263,7 @@
       activeEventSort = ["distance", "schedule"].includes(project.activeEventSort) ? project.activeEventSort : "distance";
       updateEventSortControls();
       closeAthletePanel();
+      activeOpponent = "";
       if (project.result.mode === "both" && project.result.division_results) {
         divisionResults = project.result.division_results;
         activeDivision = project.activeDivision in divisionResults ? project.activeDivision : "mens";
@@ -241,7 +275,11 @@
         divisionTabs.hidden = true;
         renderSingle(project.result);
       }
-      errors.innerHTML = `<div class="notice">Loaded saved lineup from ${escapeHtml(project.savedAt ? new Date(project.savedAt).toLocaleString() : fileDateFallback())}.</div>`;
+      const loaded = divisionResults ? Object.values(divisionResults) : [currentResult];
+      const withoutOpponentLineups = loaded.some(result =>
+        result?.edit_context?.opponent_performances?.length && !result.opponent_lineups?.length
+      );
+      errors.innerHTML = `<div class="notice">Loaded saved lineup from ${escapeHtml(project.savedAt ? new Date(project.savedAt).toLocaleString() : fileDateFallback())}.${withoutOpponentLineups ? " Generate it again to see and edit the opponents' lineups." : ""}</div>`;
     }
 
     function currentFormState() {
@@ -367,6 +405,47 @@
       });
     }
 
+    function storedFieldUnits() {
+      try {
+        return localStorage.getItem(UNITS_KEY) === "meters" ? "meters" : "feet";
+      } catch {
+        return "feet";
+      }
+    }
+
+    function updateUnitControls() {
+      unitControls.querySelectorAll("[data-units]").forEach(button => {
+        const isActive = button.dataset.units === fieldUnits;
+        button.classList.toggle("active", isActive);
+        button.setAttribute("aria-pressed", String(isActive));
+      });
+    }
+
+    function renderTeamTabs() {
+      const opponents = currentResult.opponent_lineups || [];
+      const schoolName = currentResult.scraped?.school_name || "Your Team";
+      teamTabs.hidden = !opponents.length;
+      teamTabs.innerHTML = ["", ...opponents.map(team => team.source)].map(team => `
+        <button class="division-tab ${team === activeOpponent ? "active" : ""}" data-team="${escapeHtml(team)}" type="button" aria-pressed="${team === activeOpponent}">${escapeHtml(team || schoolName)}</button>
+      `).join("");
+    }
+
+    // The team on screen. Opponents and the user's school have the same shape here, so the
+    // event cards and edit tools work on either one.
+    function shownTeam(result = currentResult) {
+      const opponent = result?.opponent_lineups?.find(team => team.source === activeOpponent);
+      if (opponent) return opponent;
+      const context = result?.edit_context || {};
+      return {
+        lineup: result?.lineup || {},
+        relays: result?.relays || {},
+        event_points: result?.event_points || {},
+        performances: context.school_performances || [],
+        relay_leg_values: context.relay_leg_values || {},
+        estimated_relay_legs: context.estimated_relay_legs || {}
+      };
+    }
+
     function currentEventSortOrders() {
       const context = currentResult?.edit_context || {};
       return {
@@ -429,7 +508,10 @@
       closeAthletePanel();
       closeEventInfo();
       currentResult = data || {};
-      athleteIndex = buildAthleteIndex(currentResult);
+      if (!currentResult.opponent_lineups?.some(team => team.source === activeOpponent)) activeOpponent = "";
+      const team = shownTeam();
+      athleteIndex = buildAthleteIndex(team);
+      renderTeamTabs();
       document.querySelector("#total-points").textContent = Number(currentResult.total_points || 0).toFixed(1);
       document.querySelector("#school-count").textContent = currentResult.scraped?.school_records || 0;
       document.querySelector("#opponent-count").textContent = currentResult.scraped?.opponent_records || 0;
@@ -440,15 +522,25 @@
       previewWarning.textContent = previewWarning.hidden ? "" :
         `Incomplete projections: Athletic.net only showed preview records for ${previews.join(", ")}. Hidden results were excluded.`;
       errors.innerHTML = (currentResult.errors || []).map(error => `<div class="error">${escapeHtml(error)}</div>`).join("");
-      const eventPoints = currentResult.event_points || {};
-      const cards = [];
-      for (const event of sortedEventNames(currentResult)) {
-        const entries = currentResult.lineup?.[event] || [];
-        const relay = currentResult.relays?.[event];
-        if (entries.length) cards.push(renderIndividualEventCard(event, entries, eventPoints));
-        if (relay) cards.push(renderRelayEventCard(event, relay));
-      }
-      results.innerHTML = cards.join("") || `<div class="panel">No lineup could be generated from the parsed records.</div>`;
+      const cards = sortedEventNames(team).map(event => team.relays[event]
+        ? renderRelayEventCard(event, team.relays[event])
+        : renderIndividualEventCard(event, team.lineup[event] || [], team.event_points));
+      results.innerHTML = cards.length
+        ? renderOpponentNote() + cards.join("")
+        : `<div class="panel">No lineup could be generated from the parsed records.</div>`;
+    }
+
+    function renderOpponentNote() {
+      if (!activeOpponent) return "";
+      const overloaded = [...athleteIndex.values()].filter(athlete => athlete.events.length > MAX_EVENTS);
+      const isPreview = currentResult.edit_context?.preview_teams?.includes(activeOpponent);
+      return `
+        <div class="team-note">
+          <p>This is the lineup you are scored against. Click an athlete to add, move, or remove an event. Relays list the four who ran ${escapeHtml(activeOpponent)}'s fastest recorded time.</p>
+          ${overloaded.length ? `<p>Listed in more than ${MAX_EVENTS} events: ${overloaded.map(athlete => `${athleteButton(athlete.name)} (${athlete.events.length})`).join(", ")}. Remove the events you do not expect.</p>` : ""}
+          ${isPreview ? `<p>The link shows only ${escapeHtml(activeOpponent)}'s top marks, so some athletes cannot be added. Its PDF includes everyone.</p>` : ""}
+        </div>
+      `;
     }
 
     function scoreChangeKey() {
@@ -473,16 +565,20 @@
       scoreChangeDelta.textContent = isNeutral
         ? "0.0 points"
         : `${delta > 0 ? "+" : ""}${delta.toFixed(1)} points`;
-      scoreChangeDetail.textContent = isNeutral
+      const rival = change.opponent
+        ? ` ${change.opponent} went from ${Number(change.opponentBefore || 0).toFixed(1)} to ${Number(change.opponentAfter || 0).toFixed(1)}.`
+        : "";
+      scoreChangeDetail.textContent = (isNeutral
         ? `No estimated net change (${before.toFixed(1)} to ${after.toFixed(1)} projected points).`
-        : `Projected team score changed from ${before.toFixed(1)} to ${after.toFixed(1)} points.`;
+        : `Projected team score changed from ${before.toFixed(1)} to ${after.toFixed(1)} points.`) + rival;
     }
 
     function renderIndividualEventCard(event, entries, eventPoints) {
       return `
         <article class="event-card">
           <div class="event-head"><div class="event-title"><h3>${escapeHtml(titleCase(event))}</h3>${eventInfoIcon(event)}</div><span class="points">${Number(eventPoints[event] || 0).toFixed(1)} pts</span></div>
-          <ol>${entries.map(entry => `<li>${athleteButton(entry.athlete)} ${escapeHtml(entry.adjusted_mark)}${markOriginBadge(entry.mark_origin)} <span class="muted">(${formatPlace(entry.projected_place_label)} - ${formatPoints(entry.projected_points)} points)${entry.mark !== entry.adjusted_mark ? ` - PR ${escapeHtml(entry.mark)}` : ""}</span></li>`).join("")}</ol>
+          <ol>${entries.map(entry => `<li>${athleteButton(entry.athlete)} ${escapeHtml(displayMark(event, entry.adjusted_mark))}${markOriginBadge(entry.mark_origin)} <span class="muted">(${formatPlace(entry.projected_place_label)} - ${formatPoints(entry.projected_points)} points)${entry.mark !== entry.adjusted_mark ? ` - PR ${escapeHtml(displayMark(event, entry.mark))}` : ""}</span></li>`).join("")}</ol>
+          ${openSpotChoices(event).length ? `<button class="mini-button add-action open-spot" type="button" data-open-event="${escapeHtml(event)}">Fill open spot</button>` : ""}
         </article>
       `;
     }
@@ -503,7 +599,7 @@
           <span class="event-info-popover" role="tooltip">
             <span class="standings-title">${escapeHtml(titleCase(event))} projected places</span>
             <span class="standings-list">
-              ${rows.map(renderStandingRow).join("")}
+              ${rows.map(row => renderStandingRow(event, row)).join("")}
             </span>
           </span>
         </button>
@@ -529,12 +625,12 @@
       });
     }
 
-    function renderStandingRow(row) {
+    function renderStandingRow(event, row) {
       return `
         <span class="standing-row ${row.team_role === "school" ? "school" : ""}">
           <span class="standing-place">${escapeHtml(row.place_label || ordinalLabel(row.place))}</span>
           <span class="standing-name"><strong>${escapeHtml(row.athlete || "Unknown athlete")}</strong><span>${escapeHtml(row.school || "Unknown school")}</span></span>
-          <span class="standing-mark">${escapeHtml(row.projected_mark || "n/a")}${markOriginBadge(row.mark_origin)}</span>
+          <span class="standing-mark">${escapeHtml(displayMark(event, row.projected_mark))}${markOriginBadge(row.mark_origin)}</span>
           <span class="standing-points">${formatPoints(row.projected_points)} pts</span>
         </span>
       `;
@@ -557,12 +653,14 @@
       if (!entries.length && Number(data?.total_points || 0) > 0) {
         entries = [[schoolName, Number(data.total_points || 0)]];
       }
-      let highlightedMain = false;
+      // Projects rescored by older builds lost the school's name, so match its score instead.
+      const mainTeam = entries.some(([team]) => team === schoolName)
+        ? schoolName
+        : entries.find(([, points]) => Math.abs(Number(points || 0) - Number(data?.total_points || 0)) < 0.01)?.[0];
       teamPointsList.innerHTML = entries.length
         ? entries.map(([team, points]) => {
           const number = Number(points || 0);
-          const isMain = team === schoolName || (!highlightedMain && Math.abs(number - Number(data?.total_points || 0)) < 0.01);
-          if (isMain) highlightedMain = true;
+          const isMain = team === mainTeam;
           return `
             <span class="team-score ${isMain ? "school" : ""}">
               <span class="team-score-name">${escapeHtml(team)}</span>
@@ -576,7 +674,7 @@
     function sortedEventNames(data) {
       const names = new Set();
       for (const [event, entries] of Object.entries(data.lineup || {})) {
-        if ((entries || []).length) names.add(event);
+        if ((entries || []).length || openSpotChoices(event).length) names.add(event);
       }
       for (const [event, relay] of Object.entries(data.relays || {})) {
         if (relay) names.add(event);
@@ -601,7 +699,7 @@
         for (const entry of entries || []) {
           addAthleteEvent(index, entry.athlete, {
             event,
-            mark: entry.adjusted_mark || entry.mark || "n/a",
+            mark: displayMark(event, entry.adjusted_mark || entry.mark),
             markOrigin: entry.mark_origin || "",
             place: entry.projected_place_label || "unplaced",
             points: Number(entry.projected_points || 0),
@@ -749,22 +847,19 @@
       athletePanelName.textContent = editPanelTitle();
       athletePanelCount.textContent = editState.sourceEvent ? titleCase(editState.sourceEvent) : "New event";
       const needsSourceReplacement = editState.mode !== "add";
-      const needsTargetEvent = editState.mode !== "remove";
+      const needsTargetEvent = ["add", "move"].includes(editState.mode);
       const sourceSuggestions = needsSourceReplacement ? replacementSuggestions(editState.sourceEvent, editState.athlete) : [];
-      if (needsSourceReplacement && editState.sourceReplacement && !sourceSuggestions.some(item => item.athlete === editState.sourceReplacement)) {
-        editState.sourceReplacement = "";
-      }
       const targetStatus = needsTargetEvent && editState.targetEvent
         ? targetEventStatus(editState.athlete, editState.sourceEvent, editState.targetEvent)
-        : {reasons: []};
-      const targetChoices = needsTargetEvent && editState.targetEvent
+        : {reasons: [], warnings: []};
+      const targetChoices = needsTargetEvent && editState.targetEvent && !hasOpenSpot(editState.targetEvent)
         ? eventAthletes(editState.targetEvent).filter(name => athleteKey(name) !== athleteKey(editState.athlete))
         : [];
       if (editState.targetRemoval && !targetChoices.includes(editState.targetRemoval)) {
         editState.targetRemoval = "";
       }
       const canApply = Boolean(
-        editState.mode === "remove"
+        !needsTargetEvent
           ? editState.sourceReplacement
           : (
             editState.targetEvent
@@ -773,13 +868,16 @@
             && (editState.mode === "add" || editState.sourceReplacement)
           )
       );
+      const scrolled = athletePanelEvents.querySelector(".choice-list.long")?.scrollTop || 0;
       athletePanelEvents.innerHTML = `
         <li class="coach-edit-block">
           <p class="coach-edit-title">${escapeHtml(editPanelLead())}</p>
           ${needsTargetEvent ? renderEventScheduleChoices(targetStatus) : ""}
           ${needsSourceReplacement ? renderReplacementQuestion(
             "sourceReplacement",
-            `Who will replace ${editState.athlete} in ${titleCase(editState.sourceEvent)}?`,
+            editState.mode === "fill"
+              ? `Who will take the open spot in ${titleCase(editState.sourceEvent)}?`
+              : `Who will replace ${editState.athlete} in ${titleCase(editState.sourceEvent)}?`,
             sourceSuggestions,
             editState.sourceReplacement
           ) : ""}
@@ -790,17 +888,22 @@
           </div>
         </li>
       `;
+      // Keep the picked athlete in view: redrawing the panel sends a long list back to its top.
+      const longList = athletePanelEvents.querySelector(".choice-list.long");
+      if (longList) longList.scrollTop = scrolled;
     }
 
     function editPanelTitle() {
       if (editState.mode === "add") return `Add event for ${editState.athlete}`;
       if (editState.mode === "move") return `Move ${editState.athlete}`;
+      if (editState.mode === "fill") return "Fill open spot";
       return `Remove ${editState.athlete}`;
     }
 
     function editPanelLead() {
       if (editState.mode === "add") return `Add an event for ${editState.athlete}`;
       if (editState.mode === "move") return `Move ${editState.athlete} from ${titleCase(editState.sourceEvent)}`;
+      if (editState.mode === "fill") return `Add an athlete to ${titleCase(editState.sourceEvent)}`;
       return `Remove ${editState.athlete} from ${titleCase(editState.sourceEvent)}`;
     }
 
@@ -808,8 +911,8 @@
       const currentEvents = new Set(athleteEventList(editState.athlete));
       const selectedAlert = editState.targetEvent
         ? (
-          selectedStatus.reasons.length
-            ? `<div class="edit-alert">${selectedStatus.reasons.map(escapeHtml).join(" ")}</div>`
+          selectedStatus.reasons.length || selectedStatus.warnings.length
+            ? `<div class="edit-alert">${[...selectedStatus.reasons, ...selectedStatus.warnings].map(escapeHtml).join(" ")}${selectedStatus.reasons.length ? "" : " You can still apply this for an opponent."}</div>`
             : `<div class="edit-alert ok">Valid target selected: ${escapeHtml(titleCase(editState.targetEvent))}.</div>`
         )
         : `<div class="edit-warning">Current events are light blue and disabled. Yellow events need review; click one to see why.</div>`;
@@ -824,7 +927,7 @@
               const classes = [
                 "event-choice",
                 isCurrent ? "current" : "",
-                !isCurrent && status.reasons.length ? "warning" : "",
+                !isCurrent && (status.reasons.length || status.warnings.length) ? "warning" : "",
                 editState.targetEvent === event ? "selected" : ""
               ].filter(Boolean).join(" ");
               return `<button class="${classes}" type="button" data-target-event="${escapeHtml(event)}" ${isCurrent ? "disabled" : ""}>${escapeHtml(titleCase(event))}</button>`;
@@ -835,12 +938,19 @@
     }
 
     function renderReplacementQuestion(role, question, choices, selected) {
+      const canLeaveOpen = editState.mode !== "fill" && !currentRelayEvents().has(editState.sourceEvent);
       return `
         <div>
           <p class="coach-edit-question">${escapeHtml(question)}</p>
-          <div class="choice-list">
+          <div class="choice-list ${choices.length > 6 ? "long" : ""}">
             ${choices.length ? choices.map(choice => renderChoiceCard(role, choice, selected)).join("") : `<div class="edit-warning">No available recorded replacement was found for ${escapeHtml(titleCase(editState.sourceEvent))}.</div>`}
           </div>
+          ${canLeaveOpen ? `
+            <button class="choice-card leave-open ${selected === OPEN_SPOT ? "selected" : ""}" type="button" data-choice-role="${escapeHtml(role)}" data-athlete="${OPEN_SPOT}">
+              <strong>No replacement</strong>
+              <span>Leave this spot open</span>
+            </button>
+          ` : ""}
         </div>
       `;
     }
@@ -883,7 +993,8 @@
     function handleEditCommand(command) {
       if (!editState) return;
       if (command === "back") {
-        openAthletePanel(editState.athlete);
+        if (editState.mode === "fill") closeAthletePanel();
+        else openAthletePanel(editState.athlete);
         return;
       }
       if (command === "apply") applyCoachEdit();
@@ -892,14 +1003,17 @@
     async function applyCoachEdit() {
       if (!editState || !currentResult) return;
       const next = cloneResult(currentResult);
+      const team = shownTeam(next);
       try {
-        if (editState.mode === "remove") {
-          replaceEventAthlete(next, editState.sourceEvent, editState.athlete, editState.sourceReplacement);
+        if (editState.mode === "fill") {
+          addAthleteToEvent(team, editState.sourceEvent, editState.sourceReplacement, "");
+        } else if (editState.mode === "remove") {
+          replaceEventAthlete(team, editState.sourceEvent, editState.athlete, editState.sourceReplacement);
         } else if (editState.mode === "add") {
-          addAthleteToEvent(next, editState.targetEvent, editState.athlete, editState.targetRemoval);
+          addAthleteToEvent(team, editState.targetEvent, editState.athlete, editState.targetRemoval);
         } else {
-          replaceEventAthlete(next, editState.sourceEvent, editState.athlete, editState.sourceReplacement);
-          addAthleteToEvent(next, editState.targetEvent, editState.athlete, editState.targetRemoval);
+          replaceEventAthlete(team, editState.sourceEvent, editState.athlete, editState.sourceReplacement);
+          addAthleteToEvent(team, editState.targetEvent, editState.athlete, editState.targetRemoval);
         }
         await rescoreEditedLineup(next);
       } catch (error) {
@@ -909,6 +1023,9 @@
 
     async function rescoreEditedLineup(next) {
       athletePanelCount.textContent = "rescoring...";
+      const edited = currentResult;
+      const division = activeDivision;
+      const opponent = activeOpponent;
       const previousPoints = Number(currentResult?.total_points || 0);
       const changeKey = scoreChangeKey();
       const response = await fetch("/api/rescore", {
@@ -917,55 +1034,67 @@
         body: JSON.stringify({
           lineup: next.lineup || {},
           relays: next.relays || {},
-          edit_context: currentResult.edit_context || {}
+          opponent_lineups: next.opponent_lineups || [],
+          scraped: next.scraped || {},
+          edit_context: next.edit_context || {}
         })
       });
       const data = await response.json();
       if (!response.ok) throw new Error((data.errors || [data.error || "Could not rescore edited lineup."])[0]);
+      // Ignore the answer if a new lineup was generated or loaded in the meantime.
+      if ((divisionResults ? divisionResults[division] : currentResult) !== edited) return;
       manualScoreChanges[changeKey] = {
         before: previousPoints,
         after: Number(data.total_points || 0)
       };
-      if (divisionResults) divisionResults[activeDivision] = data;
-      renderSingle(data);
+      if (opponent) {
+        Object.assign(manualScoreChanges[changeKey], {
+          opponent,
+          opponentBefore: edited.team_points?.[opponent],
+          opponentAfter: data.team_points?.[opponent]
+        });
+      }
+      if (divisionResults) divisionResults[division] = data;
+      if (currentResult === edited) renderSingle(data);
     }
 
-    function replaceEventAthlete(result, event, outgoingAthlete, incomingAthlete) {
+    function replaceEventAthlete(team, event, outgoingAthlete, incomingAthlete) {
       if (!incomingAthlete) throw new Error(`Choose a replacement for ${titleCase(event)}.`);
       if (currentRelayEvents().has(event)) {
-        replaceRelayAthlete(result, event, outgoingAthlete, incomingAthlete);
+        replaceRelayAthlete(team, event, outgoingAthlete, incomingAthlete);
         return;
       }
-      const entries = result.lineup?.[event] || [];
+      const entries = team.lineup[event] || [];
       const nextEntries = entries.filter(entry => athleteKey(entry.athlete) !== athleteKey(outgoingAthlete));
-      if (!nextEntries.some(entry => athleteKey(entry.athlete) === athleteKey(incomingAthlete))) {
+      if (incomingAthlete !== OPEN_SPOT && !nextEntries.some(entry => athleteKey(entry.athlete) === athleteKey(incomingAthlete))) {
         nextEntries.push(entryForAthlete(incomingAthlete, event));
       }
-      result.lineup[event] = nextEntries.slice(0, 3);
+      team.lineup[event] = nextEntries.slice(0, MAX_ENTRIES);
     }
 
-    function addAthleteToEvent(result, event, athlete, removedAthlete) {
+    function addAthleteToEvent(team, event, athlete, removedAthlete) {
       if (currentRelayEvents().has(event)) {
         if (!removedAthlete) throw new Error(`Choose who ${athlete} will replace in ${titleCase(event)}.`);
-        replaceRelayAthlete(result, event, removedAthlete, athlete);
+        replaceRelayAthlete(team, event, removedAthlete, athlete);
         return;
       }
-      const entries = [...(result.lineup?.[event] || [])];
+      const entries = [...(team.lineup[event] || [])];
       const nextEntries = removedAthlete
         ? entries.filter(entry => athleteKey(entry.athlete) !== athleteKey(removedAthlete))
         : entries;
       if (!nextEntries.some(entry => athleteKey(entry.athlete) === athleteKey(athlete))) {
         nextEntries.push(entryForAthlete(athlete, event));
       }
-      result.lineup[event] = nextEntries.slice(0, 3);
+      team.lineup[event] = nextEntries.slice(0, MAX_ENTRIES);
     }
 
-    function replaceRelayAthlete(result, event, outgoingAthlete, incomingAthlete) {
-      const relay = result.relays?.[event];
+    function replaceRelayAthlete(team, event, outgoingAthlete, incomingAthlete) {
+      const relay = team.relays[event];
       if (!relay) throw new Error(`${titleCase(event)} is not currently in the lineup.`);
       const index = (relay.athletes || []).findIndex(name => athleteKey(name) === athleteKey(outgoingAthlete));
       if (index < 0) throw new Error(`${outgoingAthlete} is not in ${titleCase(event)}.`);
-      const oldLeg = relayLegValue(event, outgoingAthlete) ?? relayLegTimeAt(relay, index);
+      const knownLeg = relayLegValue(event, outgoingAthlete);
+      const oldLeg = Number.isFinite(knownLeg) ? knownLeg : relayLegTimeAt(relay, index);
       const newLeg = relayLegValue(event, incomingAthlete);
       if (!Number.isFinite(newLeg)) throw new Error(`${incomingAthlete} does not have a relay-compatible mark for ${titleCase(event)}.`);
       relay.athletes[index] = incomingAthlete;
@@ -977,6 +1106,16 @@
       relay.leg_times = Array.isArray(relay.leg_times) && relay.leg_times.length === 4
         ? relay.leg_times.map((value, legIndex) => legIndex === index ? newLeg : value)
         : [];
+      // From here on, the listed four are also the ones an opponent's relay tires out.
+      if (team.relay_duties) team.relay_duties[event] = [...relay.athletes];
+    }
+
+    function hasOpenSpot(event) {
+      return !currentRelayEvents().has(event) && eventAthletes(event).length < MAX_ENTRIES;
+    }
+
+    function openSpotChoices(event) {
+      return hasOpenSpot(event) ? replacementSuggestions(event, "") : [];
     }
 
     function replacementSuggestions(event, removedAthlete) {
@@ -985,28 +1124,28 @@
         .filter(choice => athleteKey(choice.athlete) !== athleteKey(removedAthlete))
         .filter(choice => !existing.has(athleteKey(choice.athlete)))
         .filter(choice => athleteEventList(choice.athlete).length < athleteMaxEvents(choice.athlete))
-        .filter(choice => !hasAdjacentRunningEvent(choice.athlete, event))
+        .filter(choice => activeOpponent || !hasAdjacentRunningEvent(choice.athlete, event))
         .map(choice => ({...choice, warnings: replacementWarnings(choice.athlete, event)}));
       candidates.sort((a, b) => eventBetterValue(event, a.value, b.value));
-      return candidates.slice(0, 6);
+      // For an opponent the coach picks a known runner, who may not be among the best six.
+      return activeOpponent ? candidates : candidates.slice(0, 6);
     }
 
     function eventCandidates(event) {
       if (currentRelayEvents().has(event)) {
-        const legs = currentResult.edit_context?.relay_leg_values?.[event] || {};
-        return Object.entries(legs).map(([athlete, value]) => ({
+        return Object.entries(shownTeam().relay_leg_values?.[event] || {}).map(([athlete, value]) => ({
           athlete,
           value: Number(value),
-          mark: formatSeconds(Number(value))
+          mark: relayLegLabel(event, athlete)
         }));
       }
       const best = new Map();
-      for (const perf of currentResult.edit_context?.school_performances || []) {
+      for (const perf of shownTeam().performances) {
         if (perf.event !== event) continue;
         const key = athleteKey(perf.athlete);
         const current = best.get(key);
         if (!current || eventBetterValue(event, perf.value, current.value) < 0) {
-          best.set(key, {athlete: perf.athlete, value: Number(perf.value), mark: perf.mark});
+          best.set(key, {athlete: perf.athlete, value: Number(perf.value), mark: displayMark(event, perf.mark)});
         }
       }
       return [...best.values()];
@@ -1017,6 +1156,7 @@
       const warnings = [];
       if (hasForbidden400Double(events)) warnings.push("400/4x400 warning.");
       if (distanceLimitExceeded(events)) warnings.push("distance load warning.");
+      if (hasAdjacentRunningEvent(athlete, event)) warnings.push("back to back warning.");
       return warnings;
     }
 
@@ -1024,44 +1164,46 @@
       const currentEvents = athleteEventList(athlete);
       const afterMove = currentEvents.filter(event => event !== sourceEvent);
       const reasons = [];
+      const warnings = [];
       if (targetEvent === sourceEvent) reasons.push(`${athlete} is already in ${titleCase(sourceEvent)}.`);
       if (afterMove.includes(targetEvent)) reasons.push(`${athlete} is already entered in ${titleCase(targetEvent)}.`);
       if (!hasRecordedEventMark(athlete, targetEvent)) reasons.push(`${athlete} does not have a recorded mark for ${titleCase(targetEvent)}.`);
+      if (currentRelayEvents().has(targetEvent) && !shownTeam().relays[targetEvent]) reasons.push(`There is no ${titleCase(targetEvent)} team to join.`);
       const proposedEvents = [...afterMove, targetEvent];
       const maxEvents = athleteMaxEvents(athlete);
       if (proposedEvents.length > maxEvents) reasons.push(`${athlete} would exceed the maximum of ${maxEvents} ${maxEvents === 1 ? "event" : "events"}.`);
-      if (hasForbidden400Double(proposedEvents)) reasons.push(`${athlete} would be in both the 400m and 4x400 relay.`);
-      if (distanceLimitExceeded(proposedEvents)) reasons.push(`${athlete} would exceed the distance-event limit.`);
-      if (hasAdjacentRunningPair(proposedEvents)) reasons.push(`${athlete} would have back to back running events.`);
-      return {reasons};
+      // The user's own team must keep to these planning rules. Opponents may not follow them.
+      const planning = activeOpponent ? warnings : reasons;
+      if (hasForbidden400Double(proposedEvents)) planning.push(`${athlete} would be in both the 400m and 4x400 relay.`);
+      if (distanceLimitExceeded(proposedEvents)) planning.push(`${athlete} would exceed the distance-event limit.`);
+      if (hasAdjacentRunningPair(proposedEvents)) planning.push(`${athlete} would have back to back running events.`);
+      return {reasons, warnings};
     }
 
     function eventAthletes(event) {
-      if (currentRelayEvents().has(event)) return [...(currentResult.relays?.[event]?.athletes || [])];
-      return (currentResult.lineup?.[event] || []).map(entry => entry.athlete);
+      const team = shownTeam();
+      if (currentRelayEvents().has(event)) return [...(team.relays[event]?.athletes || [])];
+      return (team.lineup[event] || []).map(entry => entry.athlete);
     }
 
     function athleteEventList(athlete) {
       const key = athleteKey(athlete);
+      const team = shownTeam();
       const events = [];
-      for (const [event, entries] of Object.entries(currentResult?.lineup || {})) {
+      for (const [event, entries] of Object.entries(team.lineup)) {
         if ((entries || []).some(entry => athleteKey(entry.athlete) === key)) events.push(event);
       }
-      for (const [event, relay] of Object.entries(currentResult?.relays || {})) {
+      for (const [event, relay] of Object.entries(team.relays)) {
         if ((relay.athletes || []).some(name => athleteKey(name) === key)) events.push(event);
       }
       return events;
     }
 
     function athleteEventMark(athlete, event) {
-      if (currentRelayEvents().has(event)) {
-        const value = relayLegValue(event, athlete);
-        return Number.isFinite(value) ? formatSeconds(value) : "relay leg";
-      }
-      const entry = (currentResult.lineup?.[event] || []).find(item => athleteKey(item.athlete) === athleteKey(athlete));
-      if (entry) return entry.adjusted_mark || entry.mark || "recorded mark";
-      const perf = bestPerformance(athlete, event);
-      return perf?.mark || "recorded mark";
+      if (currentRelayEvents().has(event)) return relayLegLabel(event, athlete);
+      const entry = (shownTeam().lineup[event] || []).find(item => athleteKey(item.athlete) === athleteKey(athlete));
+      const mark = entry ? entry.adjusted_mark || entry.mark : bestPerformance(athlete, event)?.mark;
+      return mark ? displayMark(event, mark) : "recorded mark";
     }
 
     function hasRecordedEventMark(athlete, event) {
@@ -1072,7 +1214,7 @@
     function bestPerformance(athlete, event) {
       const key = athleteKey(athlete);
       let best = null;
-      for (const perf of currentResult.edit_context?.school_performances || []) {
+      for (const perf of shownTeam().performances) {
         if (perf.event !== event || athleteKey(perf.athlete) !== key) continue;
         if (!best || eventBetterValue(event, perf.value, best.value) < 0) best = perf;
       }
@@ -1091,8 +1233,15 @@
     }
 
     function relayLegValue(event, athlete) {
-      const value = currentResult.edit_context?.relay_leg_values?.[event]?.[athlete];
+      const value = shownTeam().relay_leg_values?.[event]?.[athlete];
       return value === undefined ? NaN : Number(value);
+    }
+
+    function relayLegLabel(event, athlete) {
+      const value = relayLegValue(event, athlete);
+      if (!Number.isFinite(value)) return "relay leg";
+      const isEstimate = shownTeam().estimated_relay_legs?.[event]?.includes(athlete);
+      return `${formatSeconds(value)}${isEstimate ? " (average leg of their relay)" : ""}`;
     }
 
     function relayLegTimeAt(relay, index) {
@@ -1140,6 +1289,31 @@
 
     function cloneResult(value) {
       return JSON.parse(JSON.stringify(value));
+    }
+
+    // Field marks arrive in whichever unit they were recorded in. Show them all in one.
+    function displayMark(event, mark) {
+      const text = String(mark || "n/a").replace(/(\d)(?:fat|ht|a|h)\b/gi, "$1");
+      const metric = text.match(/([\d.]+)\s*m\b/i);
+      const imperial = text.match(/(\d+)\s*['-]\s*([\d.]+)?/);
+      if (!FIELD_EVENTS.has(event) || !(metric || imperial)) return text;
+      const inches = imperial ? Number(imperial[1]) * 12 + Number(imperial[2] || 0) : NaN;
+      const centimeters = Math.round(metric ? Number(metric[1]) * 100 : inches * 2.54);
+      if (fieldUnits === "meters") return `${(centimeters / 100).toFixed(2)}m`;
+      // Marks measured in feet stop at quarter inches. Older saved projects also hold metric
+      // marks as decimals, such as 55' 6.54", and those need the same rounding as meters.
+      const shown = Number.isInteger(inches * 4) ? inches : centimetersToInches(event, centimeters);
+      return `${Math.floor(shown / 12)}' ${shown % 12}"`;
+    }
+
+    // The same rounding as meters_to_inches in lineup/records.py, with whole inches for the
+    // discus, which is how Athletic.net prints converted marks.
+    function centimetersToInches(event, centimeters) {
+      const step = event === "discus" ? 1 : 0.25;
+      const stepsTo = length => Math.ceil(length / 2.54 / step - 1e-6);
+      return ["high jump", "pole vault"].includes(event)
+        ? stepsTo(centimeters - 0.5) * step
+        : (stepsTo(centimeters + 0.5) - 1) * step;
     }
 
     function formatSeconds(value) {
@@ -1190,6 +1364,8 @@
     }
 
     function athleteMaxEvents(athlete) {
+      // The event limits in the form apply only to the user's school.
+      if (activeOpponent) return MAX_EVENTS;
       const context = currentResult?.edit_context || {};
       const limits = context.athlete_event_limits || {};
       const teamLimit = Number(context.team_event_limit || context.max_events_per_athlete || 4);

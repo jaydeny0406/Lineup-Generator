@@ -8,7 +8,6 @@ from collections import defaultdict
 from typing import Any
 
 from .domain import (
-    FIELD_EVENTS,
     INDIVIDUAL_POINTS,
     INDOOR_SHORT_EVENTS,
     LineupResult,
@@ -17,6 +16,7 @@ from .domain import (
     RELAY_POINTS,
     RelayPerformance,
     RelaySelection,
+    TeamMeetProjection,
     active_events,
     active_relay_events,
     clean_text,
@@ -32,8 +32,13 @@ def evaluate_lineup(
     opponent_relay_history: list[RelayPerformance] | None = None,
     opponent_relay_splits: list[Performance] | None = None,
     opponent_relay_entries: list[Performance] | None = None,
+    opponent_teams: list[TeamMeetProjection] | None = None,
 ) -> LineupResult:
-    """Apply fatigue, simulate every event, and return projected team points."""
+    """Apply fatigue, simulate every event, and return projected team points.
+
+    Pass `opponent_teams` only for a finished lineup. It adds each opponent's own places and
+    points, which the optimizer's many trial runs do not need.
+    """
     from .optimizer import (
         best_performance_by_athlete_event,
         estimate_opponent_relay_entries,
@@ -129,6 +134,13 @@ def evaluate_lineup(
         source: round(points, 2)
         for source, points in sorted(team_points.items(), key=lambda item: (-item[1], item[0].lower()))
     }
+    opponent_lineups: list[dict[str, Any]] = []
+    if opponent_teams:
+        places = meet_places(team_point_entries)
+        opponent_lineups = [opponent_lineup_output(team, places) for team in opponent_teams]
+        for event, entries in relay_opponents_by_event.items():
+            if entries and event not in event_standings:
+                event_standings[event] = projected_event_standings(event, [], entries)
     return LineupResult(
         lineup=output_lineup,
         relays=relay_output,
@@ -138,7 +150,64 @@ def evaluate_lineup(
         errors=[],
         event_standings=event_standings,
         team_points=team_points,
+        opponent_lineups=opponent_lineups,
     )
+
+
+def meet_places(entries: list[Performance]) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Place every entry in the meet, keyed by event, team, and athlete."""
+    from .optimizer import dedupe_meet_entries, sort_event_pool
+
+    places: dict[tuple[str, str, str], dict[str, Any]] = {}
+    entries = dedupe_meet_entries(entries)
+    for event in active_events():
+        points = RELAY_POINTS if event in RELAY_EVENTS else INDIVIDUAL_POINTS
+        ranked = sort_event_pool([perf for perf in entries if perf.event == event], event)
+        for place, perf in enumerate(ranked, start=1):
+            places[event, perf.source, perf.athlete] = {
+                "place": place,
+                "place_label": ordinal(place),
+                "points": float(points[place - 1]) if place <= len(points) else 0.0,
+            }
+    return places
+
+
+def opponent_lineup_output(
+    team: TeamMeetProjection, places: dict[tuple[str, str, str], dict[str, Any]]
+) -> dict[str, Any]:
+    """Describe one opponent's scored lineup in the same shape as the school's."""
+    from .optimizer import sort_event_pool
+
+    lineup: dict[str, list[dict[str, Any]]] = {}
+    relays: dict[str, dict[str, Any]] = {}
+    event_points: dict[str, float] = {}
+    for event in sorted(active_events(), key=event_sort_value):
+        if event not in active_relay_events():
+            entrants = sort_event_pool([perf for perf in team.entries if perf.event == event], event)
+            lineup[event] = [
+                entry_to_dict(perf, places[event, team.source, perf.athlete]) for perf in entrants
+            ]
+            event_points[event] = sum(entry["projected_points"] for entry in lineup[event])
+        elif event in team.relays:
+            relay = team.relays[event]
+            place = places.get((event, team.source, f"{team.source} Relay"), {})
+            event_points[event] = place.get("points", 0.0)
+            relays[event] = {
+                "athletes": list(relay.athletes),
+                "projected_mark": format_time(relay.projected_time) if place else "n/a",
+                "projected_seconds": round(relay.projected_time, 4) if place else None,
+                "projected_points": event_points[event],
+                "method": relay.method,
+                "source_mark": relay.source_mark,
+            }
+    return {
+        "source": team.source,
+        "lineup": lineup,
+        "relays": relays,
+        "event_points": event_points,
+        "total_points": round(sum(event_points.values()), 2),
+    }
+
 
 def apply_fatigue(value: float, is_time: bool, prior_events: int) -> float:
     """Add a small fatigue adjustment to times after multiple prior events."""
@@ -216,7 +285,7 @@ def projected_event_standings(
                 "athlete": perf.athlete,
                 "school": perf.source or ("Your Team" if perf.team_role == "school" else "Opponent"),
                 "team_role": perf.team_role,
-                "projected_mark": format_projected_mark(event, perf),
+                "projected_mark": format_projected_mark(perf),
                 "mark_origin": short_event_mark_origin(event, perf.mark),
                 "projected_points": float(points[place - 1]),
             }
@@ -224,14 +293,10 @@ def projected_event_standings(
     return standings
 
 
-def format_projected_mark(event: str, perf: Performance) -> str:
-    """Format the value used in event projections for the UI standings popover."""
-    if not math.isfinite(perf.value):
-        return format_display_mark(perf.mark)
-    if perf.is_time:
+def format_projected_mark(perf: Performance) -> str:
+    """Format a projection for the UI standings popover: times as adjusted, others as recorded."""
+    if perf.is_time and math.isfinite(perf.value):
         return format_time(perf.value)
-    if event in FIELD_EVENTS:
-        return format_inches(perf.value)
     return format_display_mark(perf.mark)
 
 
@@ -283,22 +348,16 @@ def title_event(event: str) -> str:
     return event.replace("m", "m").replace(" relay", " Relay").title()
 
 
-def format_inches(value: float) -> str:
-    """Format inches as feet-inches."""
-    feet = int(value // 12)
-    inches = value - feet * 12
-    return f"{feet}' {inches:.2f}\""
-
-
 __all__ = [
     "apply_fatigue",
     "entry_to_dict",
     "evaluate_lineup",
     "fatigue_factor",
     "format_display_mark",
-    "format_inches",
     "format_projected_mark",
     "make_adjusted_perf",
+    "meet_places",
+    "opponent_lineup_output",
     "ordinal",
     "projected_event_standings",
     "score_event",

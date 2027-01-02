@@ -10,7 +10,7 @@
 <body>
   <header>
     <h1>Track Lineup Optimizer</h1>
-    <div class="version">Build 2026.12.31-v33</div>
+    <div class="version">Build 2027.01.02-v34</div>
   </header>
   <main>
     <aside>
@@ -86,6 +86,10 @@
           <button class="sort-option active" data-sort="distance" type="button">Distance</button>
           <button class="sort-option" data-sort="schedule" type="button">Schedule</button>
         </div>
+        <div id="field-units" class="event-sort" role="group" aria-label="Units for field events">
+          <button class="sort-option" data-units="feet" type="button">Feet/inches</button>
+          <button class="sort-option" data-units="meters" type="button">Meters</button>
+        </div>
       </div>
       <div id="preview-warning" class="preview-warning" role="status" hidden></div>
       <div id="errors"></div>
@@ -100,6 +104,7 @@
         <strong id="score-change-delta">0.0 points</strong>
         <span id="score-change-detail" class="score-change-detail"></span>
       </div>
+      <div id="team-tabs" class="division-tabs team-tabs" role="group" aria-label="Lineup shown" hidden></div>
       <div id="results" class="grid"></div>
     </section>
   </main>

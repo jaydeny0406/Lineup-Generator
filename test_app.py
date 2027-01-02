@@ -74,6 +74,39 @@ class ParserTests(unittest.TestCase):
         self.assertAlmostEqual(app.parse_mark("6-2", "high jump")[0], 74.0)
         self.assertAlmostEqual(app.parse_mark("45.00m", "discus")[0], 1771.65, places=1)
 
+    def test_equal_field_marks_match_in_feet_and_meters(self):
+        for event, metric, imperial in (
+            ("high jump", "1.68m", "5' 6\""),
+            ("pole vault", "3.05m", "10' 0\""),
+            ("long jump", "6.50m", "21' 4\""),
+            ("triple jump", "12.19m", "40' 0\""),
+            ("shot put", "15.24m", "50' 0\""),
+        ):
+            with self.subTest(event=event):
+                self.assertEqual(app.parse_mark(metric, event), app.parse_mark(imperial, event))
+        # The school wins ties, so its 5' 6" must not lose to the same height in meters.
+        ours = app.Performance("Ours", "high jump", "5' 6\"", 66.0, False, "North", "school")
+        value, is_time = app.parse_mark("1.68m", "high jump")
+        theirs = app.Performance("Theirs", "high jump", "1.68m", value, is_time, "Central", "opponent")
+        self.assertEqual(app.score_event("high jump", [ours], [theirs]), 10)
+
+    def test_link_marks_measured_in_feet_keep_their_exact_height(self):
+        def parse(sort_value):
+            payload = {
+                "eventRecords": [{
+                    "Gender": "M", "Event": "High Jump", "PersonalEvent": True, "Result": "1.52m",
+                    "SortInt": sort_value, "FirstName": "Test", "LastName": "Jumper", "IDResult": 1,
+                }],
+                "relayMembers": [],
+                "preferences": {},
+            }
+            return app.parse_athletic_api_data(payload, "Test", "school", "mens").performances[0]
+
+        # Athletic.net lists 5' 0" as 1.52m but still sorts it as exactly 60 inches.
+        self.assertEqual((parse(19_940_000).mark, parse(19_940_000).value), ("5' 0\"", 60))
+        # 1.52m measured in meters is a quarter inch lower.
+        self.assertEqual((parse(19_940_157).mark, parse(19_940_157).value), ("1.52m", 59.75))
+
     def test_parse_simple_athletic_style_table(self):
         page = """
         <html><body>
@@ -1080,6 +1113,124 @@ class OptimizerTests(unittest.TestCase):
         self.assertLessEqual(rescored.event_points["100m"], result.event_points.get("100m", 0))
         self.assertIn("school_performances", rescored.edit_context)
 
+    def test_opponent_lineup_adds_up_and_survives_an_unchanged_rescore(self):
+        for season in ("outdoor", "indoor"):
+            with self.subTest(season=season):
+                result = app.json.loads(app.json.dumps(app.asdict(app.demo_result(None, season))))
+                opponent = result["opponent_lineups"][0]
+                self.assertEqual(opponent["source"], "Opponent A")
+                self.assertGreater(opponent["total_points"], 0)
+                self.assertEqual(opponent["total_points"], result["team_points"]["Opponent A"])
+                self.assertEqual(opponent["total_points"], sum(opponent["event_points"].values()))
+
+                rescored = app.json.loads(app.json.dumps(app.asdict(app.rescore_edited_result(result))))
+                for field in ("lineup", "opponent_lineups", "team_points", "event_standings", "scraped"):
+                    self.assertEqual(rescored[field], result[field])
+                for event, relay in result["relays"].items():
+                    for field in ("athletes", "projected_mark", "projected_points", "method"):
+                        self.assertEqual(rescored["relays"][event][field], relay[field])
+
+    def test_editing_an_opponent_rescores_both_teams(self):
+        result = app.asdict(app.demo_result())
+        opponent = result["opponent_lineups"][0]
+        self.assertEqual([row["athlete"] for row in opponent["lineup"]["200m"]], ["Ike Torres"])
+        self.assertEqual(result["lineup"]["200m"][0]["projected_place"], 2)
+
+        opponent["lineup"]["200m"] = []
+        rescored = app.rescore_edited_result(result)
+        edited = rescored.opponent_lineups[0]
+        self.assertEqual(edited["lineup"]["200m"], [])
+        self.assertEqual(rescored.lineup["200m"][0]["projected_place"], 1)
+        self.assertGreater(rescored.total_points, result["total_points"])
+        self.assertEqual(edited["total_points"], opponent["total_points"] - 10)
+        self.assertEqual(edited["total_points"], rescored.team_points["Opponent A"])
+        # The athlete is still available to put back.
+        self.assertIn("Ike Torres", {perf["athlete"] for perf in edited["performances"]})
+
+    def test_opponent_relay_lists_the_four_who_ran_its_fastest_time(self):
+        fast, slow = (tuple(f"{label} {i}" for i in range(4)) for label in ("Fast", "Slow"))
+
+        def scrape(team, role, source, gender):
+            return app.ScrapeResult([
+                app.Performance("Fast 0", "400m", "50.00", 50.0, True, team, role)
+            ], [
+                app.RelayPerformance("4x100 relay", slow, "44.00", 44.0, team, role),
+                app.RelayPerformance("4x100 relay", fast, "42.00a", 42.0, team, role),
+                app.RelayPerformance("4x200 relay", fast, "1:30.00", 90.0, team, role),
+            ])
+
+        with patch("app.scrape_team_data", side_effect=scrape):
+            result = app.asdict(app.run_optimizer("North", ["Central"]))
+        opponent = result["opponent_lineups"][0]
+        relay = opponent["relays"]["4x100 relay"]
+        self.assertEqual(relay["athletes"], list(fast))
+        self.assertEqual((relay["projected_mark"], relay["method"]), ("42.00", "fastest recorded time"))
+        # Runners known only from a relay can be swapped in at that team's average leg.
+        self.assertEqual(opponent["relay_leg_values"]["4x100 relay"]["Slow 0"], 11.0)
+        self.assertIn("Slow 0", opponent["estimated_relay_legs"]["4x100 relay"])
+
+        # The projection keeps Fast 0 out of the 4x200, which comes right before the 400m.
+        self.assertNotIn("4x200 relay", opponent["relay_duties"])
+        four = [*fast[:3], "Slow 0"]
+        opponent["relays"]["4x200 relay"].update(
+            athletes=four, projected_seconds=90.5, method="coach edited"
+        )
+        opponent["relay_duties"]["4x200 relay"] = four
+        rescored = app.rescore_edited_result(result)
+        relays = rescored.opponent_lineups[0]["relays"]
+        self.assertEqual(relays["4x200 relay"]["athletes"], four)
+        self.assertEqual(relays["4x200 relay"]["projected_mark"], "1:30.50")
+        self.assertEqual(relays["4x100 relay"]["method"], "fastest recorded time")
+        # Fast 0 now runs two relays first, so the 400m is projected half a percent slower.
+        self.assertEqual(rescored.event_standings["400m"][1]["projected_mark"], "50.25")
+
+    def test_projects_saved_without_opponent_lineups_still_rescore(self):
+        result = app.asdict(app.demo_result())
+        del result["opponent_lineups"], result["scraped"]
+        rescored = app.rescore_edited_result(result)
+        self.assertEqual(rescored.team_points, result["team_points"])
+        self.assertEqual(rescored.opponent_lineups, [])
+
+    def test_teams_that_share_a_name_are_scored_apart(self):
+        times = {"this-year": 11.0, "last-year": 10.9, "rival": 11.2}
+
+        def scrape(url, role, source, gender):
+            team = "Central" if url == "rival" else "North"
+            return app.ScrapeResult([
+                app.Performance(f"{url} runner", "100m", str(times[url]), times[url], True, team, role)
+            ], [])
+
+        with patch("app.scrape_team_data", side_effect=scrape):
+            result = app.run_optimizer("this-year", ["last-year", "rival", "rival"])
+        self.assertEqual(result.team_points, {"North (2)": 10, "North": 8, "Central": 6})
+        self.assertEqual([team["source"] for team in result.opponent_lineups], ["North (2)", "Central"])
+
+    def test_opponents_without_visible_results_are_each_reported(self):
+        def scrape(url, role, source, gender):
+            if url == "us":
+                return app.ScrapeResult([
+                    app.Performance("Runner", "100m", "11.00", 11.0, True, "North", role)
+                ], [])
+            return app.ScrapeResult([], [], is_preview=True)
+
+        with patch("app.scrape_team_data", side_effect=scrape):
+            result = app.run_optimizer("us", ["hidden-one", "hidden-two"])
+        self.assertEqual(result.edit_context["preview_teams"], ["Opponent 1", "Opponent 2"])
+        self.assertEqual(app.rescore_edited_result(app.asdict(result)).team_points, {"North": 10})
+
+    def test_ui_shows_and_edits_opponent_lineups(self):
+        self.assertIn('id="team-tabs"', app.HTML_PAGE)
+        self.assertIn("function shownTeam(", app.HTML_PAGE)
+        self.assertIn("opponent_lineups: next.opponent_lineups || []", app.HTML_PAGE)
+        self.assertIn("Fill open spot", app.HTML_PAGE)
+        self.assertIn("Leave this spot open", app.HTML_PAGE)
+
+    def test_ui_includes_field_unit_switch(self):
+        self.assertIn('data-units="feet"', app.HTML_PAGE)
+        self.assertIn('data-units="meters"', app.HTML_PAGE)
+        self.assertIn("displayMark(event, entry.adjusted_mark)", app.HTML_PAGE)
+        self.assertIn("displayMark(event, row.projected_mark)", app.HTML_PAGE)
+
     def test_both_mode_keeps_divisions_separate(self):
         mens_result = app.LineupResult(
             lineup={"100m": [{"athlete": "Mens Runner"}]},
@@ -1253,6 +1404,20 @@ class OptimizerTests(unittest.TestCase):
         )
         self.assertEqual(result.relays["4x100 relay"]["projected_seconds"], 40.0)
         self.assertEqual(result.relays["4x100 relay"]["projected_points"], 10.0)
+
+    def test_rescore_does_not_slow_a_recorded_relay_twice(self):
+        school = [
+            app.Performance(name, event, str(value), value, True, "School", "school")
+            for name in "ABCD" for event, value in (("100m", 11.0), ("200m", 22.0))
+        ]
+        lineup = {"100m": ["A", "B", "C"], "200m": ["A", "B", "C"]}
+        relay = app.RelaySelection("4x400 relay", ("A", "B", "C", "D"), 200.0, "historic", "3:20.00")
+        result = app.evaluate_lineup(lineup, {"4x400 relay": relay}, school, [])
+        # Three of its four runners have already raced twice.
+        self.assertEqual(result.relays["4x400 relay"]["projected_seconds"], 200.75)
+        result.edit_context = app.build_edit_context(school, [], [], [], [], [])
+        rescored = app.rescore_edited_result(app.asdict(result)).relays["4x400 relay"]
+        self.assertEqual((rescored["projected_seconds"], rescored["method"]), (200.75, "historic"))
 
     def test_build_relay_fatigue_ignores_later_events(self):
         relay = app.RelaySelection(

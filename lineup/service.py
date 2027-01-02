@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, replace
 from typing import Any
 
 from .domain import (
@@ -17,6 +17,7 @@ from .domain import (
     RelayPerformance,
     RelaySelection,
     ScrapeResult,
+    TeamMeetProjection,
     athlete_max_events,
     clean_text,
     current_meet_config,
@@ -30,6 +31,7 @@ from .optimizer import (
     build_independent_team_projection,
     build_lineup,
     collect_athlete_events,
+    scrape_result_source,
 )
 from .records import (
     parse_mark,
@@ -187,6 +189,26 @@ def filter_injured_athletes(data: ScrapeResult, injured_athletes: list[str]) -> 
     return ScrapeResult(performances, relay_history, relay_splits, is_preview=data.is_preview)
 
 
+def rename_repeated_team(data: ScrapeResult, fallback: str, taken: set[str]) -> ScrapeResult:
+    """Number a team whose name is already in the meet, such as a school's other season.
+
+    Scores and lineups are kept by team name, so two teams must not share one.
+    """
+    name = scrape_result_source(data, fallback)
+    label, number = name, 2
+    while label in taken:
+        label, number = f"{name} ({number})", number + 1
+    taken.add(label)
+    if label == name:
+        return data
+    return replace(
+        data,
+        performances=[replace(perf, source=label) for perf in data.performances],
+        relay_history=[replace(relay, source=label) for relay in data.relay_history],
+        relay_splits=[replace(split, source=label) for split in data.relay_splits],
+    )
+
+
 def run_optimizer(
     school_url: str,
     opponent_urls: list[str],
@@ -281,6 +303,10 @@ def _run_optimizer_active(
             opponent_result = prepare_scrape_result_for_meet(
                 opponent_result, current_meet_config()
             )
+            if opponent_result.performances and any(
+                opponent_result == other for _index, other in opponent_results
+            ):
+                continue  # The same link was entered twice.
             raw_opponents.extend(opponent_result.performances)
             opponent_results.append((index, opponent_result))
         except Exception as exc:
@@ -301,12 +327,14 @@ def _run_optimizer_active(
             errors,
         )
 
-    opponent_teams: list[str] = []
+    opponent_teams: list[TeamMeetProjection] = []
+    taken_names = {school[0].source}
     for index, opponent_result in opponent_results:
+        opponent_result = rename_repeated_team(opponent_result, f"Opponent {index}", taken_names)
         projection = build_independent_team_projection(
             opponent_result, f"Opponent {index}", PROJECTED_OPPONENT_ROLE
         )
-        opponent_teams.append(projection.source)
+        opponent_teams.append(projection)
         if opponent_result.is_preview:
             preview_teams.append(projection.source)
         competition_opponents.extend(projection.entries)
@@ -352,12 +380,13 @@ def _run_optimizer_active(
         [],
         [],
         opponent_relay_entries,
+        opponent_teams,
     )
     result.scraped = {
         "school_records": len(school),
         "opponent_records": len(raw_opponents),
         "school_name": school[0].source if school else "Your Team",
-        "opponent_teams": opponent_teams,
+        "opponent_teams": [team.source for team in opponent_teams],
         "season_type": current_meet_config().season_type,
         "indoor_sprint_distance": current_meet_config().indoor_sprint_distance,
         "team_event_limit": normalized_team_event_limit,
@@ -380,6 +409,7 @@ def _run_optimizer_active(
         effective_event_limits,
         normalized_team_event_limit,
         preview_teams=preview_teams,
+        opponent_teams=opponent_teams,
     )
 
 
@@ -467,6 +497,7 @@ def _demo_result_active(athlete_event_limits: Any = None) -> LineupResult:
         [],
         [],
         opponent_projection.relay_entries,
+        [opponent_projection],
     )
     result.scraped = {
         "school_records": len(school),
@@ -483,6 +514,7 @@ def _demo_result_active(athlete_event_limits: Any = None) -> LineupResult:
         school_relays,
         [],
         athlete_event_limits=normalized_event_limits,
+        opponent_teams=[opponent_projection],
     )
 
 
@@ -681,6 +713,7 @@ __all__ = [
     "matching_athlete_keys",
     "normalize_athlete_event_limits",
     "normalize_team_event_limit",
+    "rename_repeated_team",
     "run_optimizer",
     "run_optimizer_both",
     "sample_data",

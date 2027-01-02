@@ -12,7 +12,11 @@ List unavailable athletes in the `Injured athletes` box, one exact athlete name 
 
 The team-wide event-limit selector can cap every athlete on the coach's school at two or three events for development-focused meets, while the standard setting remains four. Opponent projections continue to use their strongest valid lineups, and any stricter athlete-specific limit still takes precedence.
 
-After a coach manually moves, removes, or adds an athlete, the interface immediately rescores the lineup and shows the previous team score, new team score, and signed net point change. This feedback is retained when a lineup project is saved and reopened.
+The team tabs above the event cards switch between the school's lineup and the lineup projected for each opponent. Opponents can be edited with the same tools as the school, for coaches who know something the records do not show. Click an athlete to add, move, or remove an event. A removed athlete can be replaced or the spot left open, and `Fill open spot` adds someone to an individual event with fewer than three entries. Edits are kept in saved projects, and generating a lineup again starts over from the records.
+
+After a coach manually moves, removes, or adds an athlete on any team, the interface immediately rescores the meet and shows the previous team score, new team score, and signed net point change. This feedback is retained when a lineup project is saved and reopened.
+
+Field marks are all shown in one unit. `Feet/inches` and `Meters` switch the whole page, whichever unit each mark was recorded in, and the browser remembers the choice.
 
 ## Run
 
@@ -85,6 +89,10 @@ The generated Render URL can stay unadvertised and shared only with beta testers
 - The optimizer enforces the selected two-, three-, or four-event cap for the user's school and avoids consecutive running races.
 - Before assigning individual races, the optimizer reserves the earliest sprint relay's fully stacked team, preferring the fastest historical team unless a synthetic team is faster.
 - Each opponent gets a standalone lineup with no other teams, using the selected meet program, unavailable list, and standard four-event cap. Your school is then optimized against their selected individual entries and fatigue-adjusted marks.
-- Opponents' standalone relay assignments count toward workload. For head-to-head relay scoring, each opponent contributes only its fastest available historical time per event, with no adjustment or synthetic fallback.
+- Opponents' standalone relay assignments count toward workload. For head-to-head relay scoring, each opponent contributes only its fastest available historical time per event, with no adjustment or synthetic fallback. Its lineup lists the four who ran that time, so an athlete can appear in more than four events; the page names them.
+- Once a coach edits an opponent's relay, the four listed on it count toward workload, and its time changes by the difference between the two athletes' legs. A runner known only from a recorded relay is given that team's average leg.
+- For opponents, the edit tools stop at four events per athlete. The school's planning rules, such as no back-to-back races, appear there as warnings and do not block a change.
+- Field marks in meters are converted the way Athletic.net prints them in feet and inches, so 1.68m ties with 5' 6". A link lists some marks in meters that were measured in feet, and those keep their exact measurement.
+- Teams with the same name, such as one school in two seasons, are numbered to keep their scores apart.
 - Finalization checks every event in the selected outdoor or indoor meet program. Relays below five projected points use depth runners instead of being omitted.
 - Individual scoring is `10 8 6 5 4 3 2 1`; relay scoring is `10 8 6 4 2`.

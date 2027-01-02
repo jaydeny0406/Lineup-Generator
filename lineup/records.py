@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import re
 from collections import defaultdict
 from html.parser import HTMLParser
@@ -298,7 +299,9 @@ def parse_athletic_api_data(
         event = split_event or detect_event(raw_event)
         if not event:
             continue
-        mark = clean_text(str(record.get("Result") or ""))
+        mark = measured_field_mark(
+            clean_text(str(record.get("Result") or "")), record.get("SortInt")
+        )
         parsed = parse_mark(mark, event)
         if not parsed:
             continue
@@ -880,7 +883,7 @@ def parse_mark(mark: str, event: str | None = None) -> tuple[float, bool] | None
     value = re.sub(r"(?<=\d)(ht|h|a|c|fat)\b", "", value).strip()
     is_time = bool(event in TRACK_EVENTS) if event else bool(re.search(r":|\d+\.\d+", value))
     if event in FIELD_EVENTS:
-        inches = parse_distance_to_inches(value)
+        inches = parse_distance_to_inches(value, event)
         return (inches, False) if inches is not None else None
     if ":" in value:
         parts = [float(part) for part in value.split(":") if part]
@@ -894,11 +897,44 @@ def parse_mark(mark: str, event: str | None = None) -> tuple[float, bool] | None
     return None
 
 
-def parse_distance_to_inches(value: str) -> float | None:
+def measured_field_mark(mark: str, sort_value: Any) -> str:
+    """Restore a feet-and-inches mark that an Athletic.net link shows in meters.
+
+    SortInt is 20,000,000 minus the recorded mark in thousandths of an inch, so a 5' 0"
+    jump listed as "1.52m" still reads exactly 60 inches there. Other marks are unchanged.
+    """
+    metric = re.fullmatch(r"(\d+(?:\.\d+)?)\s*m", mark)
+    if not metric or not isinstance(sort_value, int):
+        return mark
+    inches = (20_000_000 - sort_value) / 1000
+    if inches % 0.25 or abs(inches * 0.0254 - float(metric.group(1))) > 0.006:
+        return mark
+    return f"{int(inches // 12)}' {inches % 12:g}\""
+
+
+def meters_to_inches(meters: float, event: str = "") -> float:
+    """Convert a metric mark to the feet-and-inches mark Athletic.net prints for it.
+
+    Teams can be recorded in different units, so equal marks must compare as equal: 1.68m
+    is 66.14 inches, but it is printed as 5' 6" and ties with a 5' 6" jump. Heights use the
+    lowest quarter inch that rounds to the same centimeter, and throws and horizontal jumps
+    the highest. The discus is printed in whole inches, too coarse to rank by, so it keeps
+    its exact distance. ui/app.js applies the same rule to the marks it shows.
+    """
+    inches = meters / 0.0254
+    half_centimeter = 0.005 / 0.0254
+    if event in {"high jump", "pole vault"}:
+        return math.ceil((inches - half_centimeter) * 4 - 1e-6) / 4
+    if event in {"long jump", "triple jump", "shot put"}:
+        return math.ceil((inches + half_centimeter) * 4 - 1e-6) / 4 - 0.25
+    return inches
+
+
+def parse_distance_to_inches(value: str, event: str = "") -> float | None:
     """Convert common feet/inches or metric field marks to inches."""
     metric = re.search(r"(\d+(?:\.\d+)?)\s*m\b", value)
     if metric:
-        return float(metric.group(1)) * 39.3701
+        return meters_to_inches(float(metric.group(1)), event)
     feet_inches = re.search(r"(\d{1,3})\s*'\s*(\d{0,2}(?:\.\d+)?)?", value)
     if feet_inches:
         feet = float(feet_inches.group(1))
@@ -1092,6 +1128,8 @@ __all__ = [
     "is_cloudflare_challenge",
     "is_name_like",
     "mark_candidates",
+    "measured_field_mark",
+    "meters_to_inches",
     "nested_team_name",
     "normalize_athletic_url",
     "parse_athletic_api_data",

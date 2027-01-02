@@ -15,14 +15,15 @@ from .domain import (
     Performance,
     RelayPerformance,
     RelaySelection,
+    TeamMeetProjection,
     active_relay_events,
     clean_text,
     current_meet_config,
-    event_sort_value,
     meet_config_for,
 )
 from .optimizer import (
-    best_relay_leg_candidates,
+    relay_leg_options,
+    team_meet_projection,
 )
 from .records import (
     parse_mark,
@@ -43,8 +44,15 @@ def attach_edit_context(
     team_event_limit: int = MAX_EVENTS_PER_ATHLETE,
     *,
     preview_teams: list[str] | None = None,
+    opponent_teams: list[TeamMeetProjection] | None = None,
 ) -> LineupResult:
     """Attach compact source data needed for coach edits and rescoring."""
+    for shown, team in zip(result.opponent_lineups, opponent_teams or []):
+        shown.update(
+            performances=[performance_to_dict(perf) for perf in team.performances],
+            relay_duties=team.relay_duties,
+            **team.relay_legs,
+        )
     result.edit_context = build_edit_context(
         school,
         opponents,
@@ -71,13 +79,6 @@ def build_edit_context(
     team_event_limit: int = MAX_EVENTS_PER_ATHLETE,
 ) -> dict[str, Any]:
     """Build the data package the UI uses for manual lineup edits."""
-    relay_leg_values = {
-        event: {
-            athlete: round(value, 4)
-            for athlete, value in best_relay_leg_candidates(event, school, school_relay_history, school_relay_splits)
-        }
-        for event in sorted(active_relay_events(), key=event_sort_value)
-    }
     return {
         "meet_config": {
             "season_type": current_meet_config().season_type,
@@ -100,7 +101,7 @@ def build_edit_context(
         "opponent_relay_history": [relay_performance_to_dict(relay) for relay in opponent_relay_history],
         "school_relay_splits": [performance_to_dict(perf) for perf in school_relay_splits],
         "opponent_relay_splits": [performance_to_dict(perf) for perf in opponent_relay_splits],
-        "relay_leg_values": relay_leg_values,
+        **relay_leg_options(school, school_relay_history, school_relay_splits),
     }
 
 
@@ -190,7 +191,16 @@ def _rescore_edited_result_active(payload: dict[str, Any]) -> LineupResult:
 
     context = payload.get("edit_context") or {}
     school = [performance_from_dict(item) for item in context.get("school_performances", [])]
-    opponents = [performance_from_dict(item) for item in context.get("opponent_performances", [])]
+    opponent_teams = [opponent_team_from_dict(item) for item in payload.get("opponent_lineups") or []]
+    if opponent_teams:
+        opponents = [
+            entry for team in opponent_teams for entry in (*team.entries, *team.relay_entries)
+        ]
+    else:
+        # Projects saved before opponents could be edited hold only their scored entries.
+        opponents = [
+            performance_from_dict(item) for item in context.get("opponent_performances", [])
+        ]
     opponent_relay_history = [
         relay_performance_from_dict(item)
         for item in context.get("opponent_relay_history", [])
@@ -223,7 +233,10 @@ def _rescore_edited_result_active(payload: dict[str, Any]) -> LineupResult:
         opponents,
         opponent_relay_history,
         opponent_relay_splits,
+        opponent_teams=opponent_teams,
     )
+    # Team names and record counts describe the import, so an edit must not change them.
+    result.scraped = payload.get("scraped") or result.scraped
     return attach_edit_context(
         result,
         school,
@@ -235,6 +248,25 @@ def _rescore_edited_result_active(payload: dict[str, Any]) -> LineupResult:
         athlete_event_limits,
         team_event_limit,
         preview_teams=context.get("preview_teams"),
+        opponent_teams=opponent_teams,
+    )
+
+
+def opponent_team_from_dict(data: dict[str, Any]) -> TeamMeetProjection:
+    """Rebuild one opponent's lineup, with any changes the coach made to it."""
+    return team_meet_projection(
+        clean_text(data.get("source", "")) or "Opponent",
+        edited_lineup_from_payload(data.get("lineup") or {}),
+        edited_relays_from_payload(data.get("relays") or {}),
+        {
+            event: [clean_text(name) for name in athletes]
+            for event, athletes in (data.get("relay_duties") or {}).items()
+        },
+        [performance_from_dict(item) for item in data.get("performances") or []],
+        {
+            "relay_leg_values": data.get("relay_leg_values") or {},
+            "estimated_relay_legs": data.get("estimated_relay_legs") or {},
+        },
     )
 
 
@@ -270,8 +302,9 @@ def edited_relays_from_payload(data: dict[str, Any]) -> dict[str, RelaySelection
             event,
             athletes,  # type: ignore[arg-type]
             float(seconds),
-            "coach edited",
-            clean_text(relay.get("source_mark", "coach edited")) or "coach edited",
+            clean_text(relay.get("method", "")) or "coach edited",
+            clean_text(relay.get("source_mark", "")),
+            fixed_time=True,
         )
     return relays
 
@@ -281,6 +314,7 @@ __all__ = [
     "build_edit_context",
     "edited_lineup_from_payload",
     "edited_relays_from_payload",
+    "opponent_team_from_dict",
     "performance_from_dict",
     "performance_to_dict",
     "relay_performance_from_dict",

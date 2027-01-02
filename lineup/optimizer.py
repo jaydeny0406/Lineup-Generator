@@ -1682,6 +1682,8 @@ def relay_selection_time_for_build(
     selection: RelaySelection, athlete_events: dict[str, list[str]]
 ) -> float:
     """Apply current known fatigue to a relay candidate during lineup construction."""
+    if selection.fixed_time:
+        return selection.projected_time
     if selection.method == "historic":
         avg_fatigue = sum(
             fatigue_factor(prior_event_count(athlete_events[athlete], selection.event))
@@ -1812,6 +1814,36 @@ def best_relay_leg_candidates_with_sources(
     return sorted(best.values(), key=lambda item: item[1])
 
 
+def relay_leg_options(
+    performances: list[Performance],
+    relay_history: list[RelayPerformance],
+    relay_splits: list[Performance] | None = None,
+) -> dict[str, Any]:
+    """List the leg time of everyone who could be put on each relay by hand.
+
+    A runner known only from a recorded relay gets that team's average leg. Signed-out links
+    show few individual marks, so otherwise a relay's own runners could not be put back on it.
+    """
+    values: dict[str, dict[str, float]] = {}
+    estimated: dict[str, list[str]] = {}
+    for event in sorted(active_relay_events(), key=event_sort_value):
+        legs = {
+            athlete: round(value, 4)
+            for athlete, value in best_relay_leg_candidates(event, performances, relay_history, relay_splits)
+        }
+        known = {athlete.lower() for athlete in legs}
+        averages: dict[str, float] = {}
+        for relay in sorted(relay_history, key=lambda item: item.value):
+            if relay.event != event:
+                continue
+            for athlete in relay.athletes:
+                if athlete and athlete.lower() not in known:
+                    averages.setdefault(athlete, round(relay.value / 4, 4))
+        values[event] = {**legs, **averages}
+        estimated[event] = list(averages)
+    return {"relay_leg_values": values, "estimated_relay_legs": estimated}
+
+
 def order_synthetic_relay_legs(team: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     """Order four synthetic legs as second, third, slowest, fastest."""
     ranked = sorted(team, key=lambda item: item[1])
@@ -1939,33 +1971,20 @@ def estimate_opponent_relay_entries(
     return sorted(recorded_by_source.values(), key=lambda perf: perf.value)
 
 
-def fastest_historic_relay_entries(
+def fastest_recorded_relays(
     relay_history: list[RelayPerformance],
-    fallback_source: str,
-    team_role: str,
-) -> list[Performance]:
-    """Convert relay history into one fastest raw relay mark per source and event."""
-    entries: dict[tuple[str, str], Performance] = {}
+) -> dict[str, RelaySelection]:
+    """Select one team's fastest recorded relay in each event, at its raw time."""
+    fastest: dict[str, RelayPerformance] = {}
     for relay in relay_history:
-        if relay.event not in active_relay_events():
+        if relay.event not in active_relay_events() or relay.method not in ("", "historic"):
             continue
-        if relay.method not in ("", "historic"):
-            continue
-        source = relay.source or fallback_source
-        entry = Performance(
-            f"{source} Relay",
-            relay.event,
-            relay.mark,
-            relay.value,
-            True,
-            source,
-            team_role,
-        )
-        key = (source, relay.event)
-        current = entries.get(key)
-        if not current or entry.value < current.value:
-            entries[key] = entry
-    return sorted(entries.values(), key=lambda perf: (event_sort_value(perf.event), perf.value, perf.source.lower()))
+        if relay.event not in fastest or relay.value < fastest[relay.event].value:
+            fastest[relay.event] = relay
+    return {
+        event: RelaySelection(event, relay.athletes, relay.value, "fastest recorded time", "")
+        for event, relay in fastest.items()
+    }
 
 
 def top_opponent_individual_entries(data: ScrapeResult, fallback_source: str) -> list[Performance]:
@@ -2166,20 +2185,49 @@ def build_independent_team_projection(
     )
     # The selected relay legs count toward workloads, even though the head-to-head
     # relay entry uses the fastest available historical time without adjustments.
-    entries, _generated_relay_entries = build_projected_meet_entries(
-        raw_lineup["lineup"],
-        raw_lineup["relays"],
-        school,
+    return team_meet_projection(
         source,
+        raw_lineup["lineup"],
+        fastest_recorded_relays(data.relay_history),
+        {event: list(relay.athletes) for event, relay in raw_lineup["relays"].items()},
+        data.performances,
+        relay_leg_options(data.performances, data.relay_history, data.relay_splits),
         projected_role,
     )
-    relay_entries = fastest_historic_relay_entries(data.relay_history, source, projected_role)
+
+
+def team_meet_projection(
+    source: str,
+    lineup: dict[str, list[str]],
+    relays: dict[str, RelaySelection],
+    relay_duties: dict[str, list[str]],
+    performances: list[Performance],
+    relay_legs: dict[str, Any],
+    projected_role: str = PROJECTED_OPPONENT_ROLE,
+) -> TeamMeetProjection:
+    """Turn a projected or coach-edited opponent lineup into the entries it is scored on."""
+    workload = {
+        event: RelaySelection(event, tuple(athletes), math.inf, "relay duty", "")  # type: ignore[arg-type]
+        for event, athletes in relay_duties.items()
+    }
+    entries, _unscored = build_projected_meet_entries(
+        lineup, workload, performances, source, projected_role
+    )
+    relay_entries = [
+        Performance(
+            f"{source} Relay",
+            event,
+            format_time(relay.projected_time),
+            relay.projected_time,
+            True,
+            source,
+            projected_role,
+        )
+        for event, relay in relays.items()
+        if math.isfinite(relay.projected_time)
+    ]
     return TeamMeetProjection(
-        source=source,
-        lineup=raw_lineup["lineup"],
-        relays=raw_lineup["relays"],
-        entries=entries,
-        relay_entries=relay_entries,
+        source, lineup, relays, relay_duties, entries, relay_entries, performances, relay_legs
     )
 
 
@@ -2307,7 +2355,7 @@ __all__ = [
     "estimate_opponent_relays",
     "evaluated_distance_replacement",
     "evaluated_elite_replacement",
-    "fastest_historic_relay_entries",
+    "fastest_recorded_relays",
     "fill_remaining_spots",
     "find_best_distance_replacement",
     "find_best_elite_replacement",
@@ -2331,6 +2379,7 @@ __all__ = [
     "rank_priority_distance_athletes",
     "rank_priority_running_athletes",
     "relay_leg_candidate_map",
+    "relay_leg_options",
     "relay_leg_time_map",
     "relay_selection_time_for_build",
     "relay_time",
@@ -2342,6 +2391,7 @@ __all__ = [
     "synthesize_relay",
     "synthetic_relay_credit",
     "synthetic_relay_time",
+    "team_meet_projection",
     "top_opponent_individual_entries",
     "try_add_entry",
     "try_compensated_protected_individual_replacement",

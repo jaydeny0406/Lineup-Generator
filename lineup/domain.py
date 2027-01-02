@@ -10,7 +10,7 @@ from typing import Any
 
 INDIVIDUAL_POINTS = [10, 8, 6, 5, 4, 3, 2, 1]
 RELAY_POINTS = [10, 8, 6, 4, 2]
-APP_VERSION = "2026.12.31-combined-pdf-upload-v33"
+APP_VERSION = "2027.01.02-opponent-lineups-units-v34"
 MAX_EVENTS_PER_ATHLETE = 4
 MAX_INDIVIDUAL_ENTRIES = 3
 ELITE_ATHLETE_COUNT = 5
@@ -224,6 +224,7 @@ class RelaySelection:
     source_mark: str
     leg_times: tuple[float, float, float, float] | None = None
     leg_sources: tuple[str, str, str, str] | None = None
+    fixed_time: bool = False
 
 
 @dataclass
@@ -252,15 +253,24 @@ class LineupResult:
     event_standings: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     edit_context: dict[str, Any] = field(default_factory=dict)
     team_points: dict[str, float] = field(default_factory=dict)
+    opponent_lineups: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
 class TeamMeetProjection:
+    """One opponent's lineup, the entries it is scored on, and the records to edit it with.
+
+    `relays` are the teams that are shown and scored. `relay_duties` are the runners whose
+    relay work adds to their fatigue, which can be a different four until a coach edits.
+    """
     source: str
     lineup: dict[str, list[str]]
     relays: dict[str, RelaySelection]
+    relay_duties: dict[str, list[str]]
     entries: list[Performance]
     relay_entries: list[Performance]
+    performances: list[Performance]
+    relay_legs: dict[str, Any]
 
 
 @dataclass
